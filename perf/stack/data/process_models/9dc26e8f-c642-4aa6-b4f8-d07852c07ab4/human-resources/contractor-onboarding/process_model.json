@@ -1,0 +1,7 @@
+{
+  "description": "Northwind contractor onboarding (from the employee-onboarding template)",
+  "display_name": "Contractor Onboarding",
+  "primary_file_name": "employee-onboarding.bpmn",
+  "primary_process_id": "Process_contractor_onboarding_di0ql9x",
+  "status": "published"
+}

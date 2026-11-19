@@ -1,0 +1,7 @@
+{
+  "description": "Northwind service desk incidents (from the it-incident template)",
+  "display_name": "Service Desk Incidents",
+  "primary_file_name": "it-incident.bpmn",
+  "primary_process_id": "Process_service_desk_incidents_mv887g6",
+  "status": "published"
+}

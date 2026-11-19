@@ -1,0 +1,7 @@
+{
+  "description": "Northwind it hardware requisitions (from the purchase-requisition template)",
+  "display_name": "IT Hardware Requisitions",
+  "primary_file_name": "purchase-requisition.bpmn",
+  "primary_process_id": "Process_it_hardware_requisitions_3178hnp",
+  "status": "published"
+}

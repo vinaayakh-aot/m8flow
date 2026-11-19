@@ -1,0 +1,7 @@
+{
+  "description": "Northwind sales onboarding (from the employee-onboarding template)",
+  "display_name": "Sales Onboarding",
+  "primary_file_name": "employee-onboarding.bpmn",
+  "primary_process_id": "Process_sales_onboarding_tyz91q7",
+  "status": "published"
+}

@@ -1,0 +1,7 @@
+{
+  "description": "PostgreSQL connector scenario: create, insert and aggregate.",
+  "display_name": "Customer Ledger Entry",
+  "primary_file_name": "customer-ledger.bpmn",
+  "primary_process_id": "customer-ledger",
+  "status": "published"
+}

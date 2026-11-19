@@ -1,0 +1,7 @@
+{
+  "description": "HTTP connector scenario (GET + POST to httpbin.org). Requires internet egress.",
+  "display_name": "Partner API Check",
+  "primary_file_name": "partner-api-check.bpmn",
+  "primary_process_id": "partner-api-check",
+  "status": "published"
+}

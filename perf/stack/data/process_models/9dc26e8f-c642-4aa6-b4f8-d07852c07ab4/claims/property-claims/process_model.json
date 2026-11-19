@@ -1,0 +1,7 @@
+{
+  "description": "Northwind property claims (from the insurance-claim template)",
+  "display_name": "Property Claims",
+  "primary_file_name": "insurance-claim.bpmn",
+  "primary_process_id": "Process_property_claims_wow3sal",
+  "status": "published"
+}

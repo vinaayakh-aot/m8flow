@@ -1,0 +1,7 @@
+{
+  "description": "Timer start event + postgres connector. Seeded as draft: publish it to start the schedule.",
+  "display_name": "Database Heartbeat",
+  "primary_file_name": "db-heartbeat.bpmn",
+  "primary_process_id": "db-heartbeat",
+  "status": "draft"
+}

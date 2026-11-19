@@ -1,0 +1,7 @@
+{
+  "description": "Northwind office supplies requisitions (from the purchase-requisition template)",
+  "display_name": "Office Supplies Requisitions",
+  "primary_file_name": "purchase-requisition.bpmn",
+  "primary_process_id": "Process_office_supplies_requisitions_muo8lyh",
+  "status": "published"
+}

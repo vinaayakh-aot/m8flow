@@ -1,0 +1,7 @@
+{
+  "description": "Northwind engineering onboarding (from the employee-onboarding template)",
+  "display_name": "Engineering Onboarding",
+  "primary_file_name": "employee-onboarding.bpmn",
+  "primary_process_id": "Process_engineering_onboarding_ue0fxqa",
+  "status": "published"
+}

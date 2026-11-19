@@ -1,0 +1,7 @@
+{
+  "description": "Northwind auto claims (from the insurance-claim template)",
+  "display_name": "Auto Claims",
+  "primary_file_name": "insurance-claim.bpmn",
+  "primary_process_id": "Process_auto_claims_ntimkom",
+  "status": "published"
+}

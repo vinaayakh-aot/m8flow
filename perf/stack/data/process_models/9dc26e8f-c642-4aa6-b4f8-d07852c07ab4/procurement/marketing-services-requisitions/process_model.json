@@ -1,0 +1,7 @@
+{
+  "description": "Northwind marketing services requisitions (from the purchase-requisition template)",
+  "display_name": "Marketing Services Requisitions",
+  "primary_file_name": "purchase-requisition.bpmn",
+  "primary_process_id": "Process_marketing_services_requisitions_web1ah1",
+  "status": "published"
+}

@@ -1,0 +1,7 @@
+{
+  "description": "Northwind infrastructure incidents (from the it-incident template)",
+  "display_name": "Infrastructure Incidents",
+  "primary_file_name": "it-incident.bpmn",
+  "primary_process_id": "Process_infrastructure_incidents_p0v9bi0",
+  "status": "published"
+}
