@@ -831,3 +831,41 @@ def test_tenant_finalization_not_found_when_tenant_missing(client, db_session, m
     )
     assert response.status_code == 404
     assert response.get_json()["error_code"] == "tenant_not_found"
+
+
+def test_tenant_finalization_falls_back_to_the_id_token_cookie(client, db_session, monkeypatch):
+    """Characterization pin (G2): with no access_token cookie, tenant
+    finalization authenticates the session from the id_token cookie
+    (`access_token or id_token` in try_finalize_shared_realm_session). Fixing
+    G2 removes this fallback; update this pin in that change."""
+    from m8flow_backend.identity import ensure_tenant
+    from m8flow_backend.integrations.auth.base.models import Membership, TenantRef
+    from m8flow_backend.auth.tenant_context import SELECTED_TENANT_COOKIE_NAME
+
+    ensure_tenant(db_session, tenant_id="t1", slug="t1", name="Tenant 1")
+    db_session.commit()
+    token = _finalization_token(username="editor", organizations={"t1": {"id": "t1", "name": "Tenant 1"}})
+    monkeypatch.setattr(
+        "m8flow_backend.integrations.auth.get_auth_provider",
+        lambda: _DirectoryProvider(
+            [Membership(tenant_ref=TenantRef(id="t1", alias="t1"), roles=["editor"], groups=["editor"])]
+        ),
+    )
+    client.set_cookie("id_token", token)
+    client.set_cookie("authentication_identifier", shared_realm_name())
+
+    response = client.get(
+        "/v1.0/login",
+        query_string={
+            "redirect_url": "http://localhost:6853/",
+            "tenant": "t1",
+            "tenant_finalization": "1",
+            "authentication_identifier": shared_realm_name(),
+        },
+    )
+
+    assert response.status_code == 302
+    assert response.headers["Location"] == "http://localhost:6853/"
+    assert any(
+        header.startswith(f"{SELECTED_TENANT_COOKIE_NAME}=t1") for header in response.headers.getlist("Set-Cookie")
+    )
