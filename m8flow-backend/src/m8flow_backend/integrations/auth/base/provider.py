@@ -22,13 +22,13 @@ from m8flow_backend.integrations.auth.base.errors import CapabilityNotSupported
 from m8flow_backend.integrations.auth.base.models import (
     IssuerRef,
     Membership,
+    SwitchMode,
     TenantRef,
     TokenSet,
     TrustDomain,
     User,
     VerifiedClaims,
 )
-from m8flow_backend.integrations.auth.core.switching import SwitchMode
 
 
 class AuthProvider(ABC):

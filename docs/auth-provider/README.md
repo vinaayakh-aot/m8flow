@@ -2,7 +2,8 @@
 
 m8flow does not authenticate users itself. It delegates sign-in to an external
 OpenID Connect identity provider (IdP) and talks to it only through one
-pluggable seam, the **auth provider**. Keycloak is the built-in provider.
+pluggable seam, the **auth provider**. Keycloak is the default provider; the built-in `oidc` provider connects other
+OpenID Connect identity providers by configuration.
 
 This folder explains how that seam works and how to extend it.
 
@@ -11,6 +12,7 @@ This folder explains how that seam works and how to extend it.
 | [How it works](./how-it-works.md) | understand the architecture, the request lifecycle, login, tenant switching and logout |
 | [Identity provider prerequisites](./prerequisites.md) | know what an IdP must provide, and how Keycloak must be configured |
 | [JWT token shape](./jwt-token-shape.md) | see exactly which token claims m8flow reads, with examples |
+| [Configure an OpenID Connect identity provider](../how-to/configure-an-oidc-identity-provider.md) | connect Okta, Auth0, Microsoft Entra ID, or another OIDC server with the built-in `oidc` provider, without writing code |
 | [Write an auth provider](./writing-a-provider.md) | implement your own provider, using multi-tenant Keycloak as the worked example |
 
 ## In one paragraph
@@ -34,6 +36,7 @@ All paths are relative to `m8flow-backend/src/m8flow_backend/`.
 | `integrations/auth/base/` | The contract: `AuthProvider`, neutral models (`VerifiedClaims`, `Membership`, `TenantRef`, `TrustDomain`, ...), capability interfaces, errors, role names, and the generic OIDC engine (`base/oidc.py`). |
 | `integrations/auth/core/` | Provider-agnostic flows: `AuthService`, switch modes, the membership-authority rule, the opt-in membership cache, and the m8flow claim contract. |
 | `integrations/auth/keycloak/` | The Keycloak provider. Only code inside `integrations/auth/` may import it (enforced by ruff `TID251`). |
+| `integrations/auth/oidc/` | The generic OpenID Connect provider (`M8FLOW_AUTH_PROVIDER=oidc`), configured by environment variables only. |
 | `integrations/auth/testing/` | The provider conformance suite and an in-memory reference provider. |
 | `integrations/auth/factory.py` | Picks the active provider from `M8FLOW_AUTH_PROVIDER`. |
 | `auth/` | Host side: token decoding, request authentication middleware, tenant binding (`bind.py`), active-tenant selection (`resolve.py`). |

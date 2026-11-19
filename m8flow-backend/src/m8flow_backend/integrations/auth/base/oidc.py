@@ -40,7 +40,7 @@ from jwt.algorithms import RSAAlgorithm
 from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable, TokenInvalid
 from m8flow_backend.integrations.auth.base.models import IssuerRef, TokenSet, VerifiedClaims
 from m8flow_backend.integrations.auth.base.provider import AuthProvider
-from m8flow_backend.integrations.auth.core.trust import enforce_trust_policy
+from m8flow_backend.integrations.auth.base.trust import enforce_trust_policy
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +135,47 @@ class OidcClient(ABC):
         del realm
         return {}
 
+    def client_auth_headers(self) -> dict[str, str]:
+        """Extra HTTP headers for a token-endpoint POST, e.g. an RFC 6749
+        §2.3.1 ``Authorization: Basic`` header for ``client_secret_basic``.
+        Default none (``client_secret_post`` puts credentials in the body via
+        ``client_auth_params``)."""
+        return {}
+
+    def supported_algorithms(self, realm: str) -> tuple[str, ...]:
+        """JWS algorithms accepted for tokens from ``realm``. Default
+        ``SUPPORTED_ALGS`` (RS256 only). Never include ``none`` or HS*."""
+        del realm
+        return SUPPORTED_ALGS
+
+    def leeway_seconds(self, realm: str) -> int:
+        """Clock-skew leeway for ``exp``/``iat``/``nbf``. Default 0."""
+        del realm
+        return 0
+
+    def client_id_for(self, realm: str) -> str:
+        """The OAuth client_id used for ``realm``. Default ``client_id()``;
+        a provider with a different client per issuer overrides this."""
+        del realm
+        return self.client_id()
+
+    def client_auth_for(self, realm: str) -> tuple[dict[str, str], dict[str, str]]:
+        """``(form fields, headers)`` authenticating the client at
+        ``realm``'s token endpoint. Default ``client_auth_params()`` and
+        ``client_auth_headers()``."""
+        del realm
+        return self.client_auth_params(), self.client_auth_headers()
+
+    def signing_key(self, jwks: dict[str, Any], kid: str | None, alg: str):
+        """The verification key for a token's ``kid``/``alg`` from ``jwks``,
+        or ``None``. Default: ``_signing_key`` (first RSA key matching
+        ``kid``; JWK ``use``/``alg`` ignored)."""
+        del alg
+        return self._signing_key(jwks, kid)
+
+    #: TokenInvalid message for an issuer this client does not trust.
+    untrusted_issuer_message = "Token issuer is not a configured Keycloak realm"
+
     # --- JWKS: fetch/cache/verify -- spec-defined, do not override ----------
 
     def reset_cache(self) -> None:
@@ -199,22 +240,23 @@ class OidcClient(ABC):
 
         issuer = unverified.get("iss")
         if not isinstance(issuer, str) or not self._issuer_and_realm_allowed(issuer):
-            raise TokenInvalid("Token issuer is not a configured Keycloak realm")
+            raise TokenInvalid(self.untrusted_issuer_message)
 
         realm = self.realm_from_issuer(issuer)
         if realm is None:
             raise TokenInvalid("Token issuer is missing a realm")
 
+        algorithms = self.supported_algorithms(realm)
         alg = header.get("alg")
-        if alg not in SUPPORTED_ALGS:
+        if alg not in algorithms:
             raise TokenInvalid(f"Unsupported token algorithm {alg!r}")
 
         kid = header.get("kid") if isinstance(header.get("kid"), str) else None
         jwks = self._load_jwks(realm)
-        key = self._signing_key(jwks, kid)
+        key = self.signing_key(jwks, kid, alg)
         if key is None:
             jwks = self._load_jwks(realm, force=True)
-            key = self._signing_key(jwks, kid)
+            key = self.signing_key(jwks, kid, alg)
         if key is None:
             raise TokenInvalid("Token signing key was not found in JWKS")
 
@@ -222,8 +264,9 @@ class OidcClient(ABC):
             payload = jwt.decode(
                 token,
                 key=key,
-                algorithms=list(SUPPORTED_ALGS),
+                algorithms=[alg],
                 options={"require": ["exp", "iss"], "verify_aud": False},
+                leeway=self.leeway_seconds(realm),
             )
         except jwt.ExpiredSignatureError as exc:
             raise TokenInvalid("Token has expired") from exc
@@ -240,7 +283,7 @@ class OidcClient(ABC):
         # bases both occur). Repeat the check on the verified payload.
         verified_iss = payload.get("iss")
         if not isinstance(verified_iss, str) or not self._issuer_and_realm_allowed(verified_iss):
-            raise TokenInvalid("Token issuer is not a configured Keycloak realm")
+            raise TokenInvalid(self.untrusted_issuer_message)
         return payload
 
     def _issuer_and_realm_allowed(self, issuer: str) -> bool:
@@ -253,11 +296,12 @@ class OidcClient(ABC):
 
     def _post_token(self, realm: str, data: dict[str, str], *, failure_log: str) -> TokenSet:
         url = self.token_url(realm)
+        auth_fields, auth_headers = self.client_auth_for(realm)
         try:
             response = requests.post(
                 url,
-                data=data,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                data={**data, **auth_fields},
+                headers={"Content-Type": "application/x-www-form-urlencoded", **auth_headers},
                 timeout=_TOKEN_TIMEOUT_SECONDS,
             )
         except requests.RequestException as exc:
@@ -299,7 +343,6 @@ class OidcClient(ABC):
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": redirect_uri,
-            **self.client_auth_params(),
         }
         return self._post_token(realm, data, failure_log="authorization-code exchange")
 
@@ -307,7 +350,6 @@ class OidcClient(ABC):
         data = {
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
-            **self.client_auth_params(),
         }
         return self._post_token(realm, data, failure_log="refresh")
 
@@ -315,7 +357,7 @@ class OidcClient(ABC):
 
     def build_authorization_url(self, *, realm: str, redirect_uri: str, state: str, prompt: str | None = None) -> str:
         params: dict[str, str] = {
-            "client_id": self.client_id(),
+            "client_id": self.client_id_for(realm),
             "redirect_uri": redirect_uri,
             "response_type": "code",
             "scope": " ".join(self.scopes()),

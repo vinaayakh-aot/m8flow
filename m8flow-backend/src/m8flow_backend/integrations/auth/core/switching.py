@@ -8,27 +8,12 @@ sequencing for every mode, so a provider never re-implements the flow.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 
-from m8flow_backend.integrations.auth.base.models import TokenSet
+# SwitchMode lives in base.models (a provider fact the base port declares);
+# re-exported here, its historical import path.
+from m8flow_backend.integrations.auth.base.models import SwitchMode, TokenSet
 
-
-class SwitchMode(StrEnum):
-    """- ``REMINT``: write server-side "active tenant" state, then a refresh
-      grant re-mints the token with it (Keycloak Organizations +
-      RealmInfoMapper).
-    - ``REAUTHORIZE``: a new authorize request scoped to the tenant, silent
-      when the IdP session is alive (Auth0 Organizations).
-    - ``REAUTHENTICATE``: log in at the tenant's own issuer (Keycloak
-      realm-per-tenant).
-    - ``COOKIE_ONLY``: tokens are not tenant-bound; the
-      ``m8flow_selected_tenant`` cookie alone switches.
-    """
-
-    REMINT = "remint"
-    REAUTHORIZE = "reauthorize"
-    REAUTHENTICATE = "reauthenticate"
-    COOKIE_ONLY = "cookie_only"
+__all__ = ["SwitchMode", "SwitchOutcome"]
 
 
 @dataclass(frozen=True)

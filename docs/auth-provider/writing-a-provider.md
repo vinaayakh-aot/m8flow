@@ -1,5 +1,21 @@
 # Write an auth provider
 
+## Try configuration before code
+
+If your identity provider speaks standard OpenID Connect, you may not need to
+write a provider. The built-in `oidc` provider (`M8FLOW_AUTH_PROVIDER=oidc`)
+connects to Okta, Auth0, Microsoft Entra ID, and other OIDC servers with
+environment variables only: endpoints come from discovery, and claim
+locations and role names are mapped by configuration. See
+[Configure an OpenID Connect identity provider](../how-to/configure-an-oidc-identity-provider.md).
+
+Write a provider when configuration isn't enough, for example when you need
+the tenant administration pages (a directory and admin API at the IdP), a
+tenant switch that re-issues tokens, or a token format the claim mapping
+can't read.
+
+## The worked example
+
 This guide builds a provider step by step, using **multi-tenant Keycloak** as
 the example: one shared realm where each Keycloak **Organization** is an
 m8flow tenant, plus the master realm for platform administrators. That is the
@@ -49,10 +65,13 @@ integrations/auth/example_keycloak/
 └── provider.py      # the AuthProvider subclass
 ```
 
-Rules (enforced by review, and by ruff `TID251` for the built-in package):
+Rules (enforced by review, by ruff `TID251` for the built-in package, and by
+`tests/unit/m8flow_backend/integrations/auth/test_auth_layering.py`):
 
 - Only code inside `integrations/auth/` may import your package. Host code
   goes through `get_auth_provider()` and `AuthService`.
+- Your package may import `base` and `core`, but never another adapter
+  (`keycloak`, `oidc`). `base` and `core` never import adapters.
 - Accept and return only `base.models` types; raise only `base.errors` types
   (`TokenInvalid`, `UserNotFound`, `TenantNotFound`, `ProviderUnavailable`,
   `CapabilityNotSupported`).
@@ -110,9 +129,9 @@ of the environment; your settings class is the only place that interprets it.
 
 ## The OIDC client
 
-`base/oidc.py::OidcClient` already implements discovery, JWKS caching, RS256
-verification, and the authorization-code and refresh grants. You only fill in
-the hooks. Keycloak's routing key (the `realm` argument everywhere) is the
+`base/oidc.py::OidcClient` already implements discovery, JWKS caching,
+signature verification, and the authorization-code and refresh grants. You
+only fill in the hooks. Keycloak's routing key (the `realm` argument everywhere) is the
 realm name, which is also what `IssuerRef.value` carries. The client looks like
 this:
 
@@ -175,9 +194,25 @@ class ExampleKeycloakOidcClient(OidcClient):
         return {"client_id": self._s.client_id, "client_secret": self._s.client_secret}
 ```
 
-Two optional hooks exist for IdPs that need them: `scopes()` (default
-`openid email profile`) and `extra_authorize_params(realm)` (for example
-Auth0's `audience` and `organization`).
+The hooks above are required (`internalize_url` is optional; its default
+returns the URL unchanged). The following hooks have defaults that keep the
+built-in Keycloak provider's behaviour; override them when your IdP differs:
+
+| Hook | Default | Override it to... |
+|---|---|---|
+| `scopes()` | `openid email profile` | request more scopes, such as `offline_access` for refresh tokens. |
+| `extra_authorize_params(realm)` | none | add sign-in parameters, such as Auth0's `audience` and `organization`. |
+| `client_id_for(realm)` | `client_id()` | use a different client per issuer. |
+| `client_auth_headers()` | none | send credentials in a header, such as `Authorization: Basic` for `client_secret_basic`. |
+| `client_auth_for(realm)` | `(client_auth_params(), client_auth_headers())` | choose the client authentication method per issuer, or use `private_key_jwt`. |
+| `supported_algorithms(realm)` | `RS256` only | accept other asymmetric algorithms, such as `ES256`. Never `none` or `HS*`. |
+| `leeway_seconds(realm)` | `0` | tolerate clock difference when checking `exp`, `iat`, and `nbf`. |
+| `signing_key(jwks, kid, alg)` | first RSA key matching `kid` | filter keys on `use` and `alg`, or support EC and OKP keys. |
+| `untrusted_issuer_message` | `Token issuer is not a configured Keycloak realm` | name your IdP in the `TokenInvalid` message for an untrusted issuer. |
+
+The generic provider's client, `oidc/client.py::GenericOidcClient`, overrides
+all of them and is a worked example of discovery-sourced endpoints, a
+required audience, ID-token refusal, and key filtering.
 
 Note the trust rules: this example is stricter than the built-in provider's
 default (the equivalent of `M8FLOW_AUTH_STRICT_ISSUERS=true`). Start strict.
@@ -337,10 +372,9 @@ from typing import Any
 
 from m8flow_backend.integrations.auth.base.errors import UserNotFound
 from m8flow_backend.integrations.auth.base.models import (
-    IssuerRef, Membership, TenantRef, TrustDomain, User, VerifiedClaims,
+    IssuerRef, Membership, SwitchMode, TenantRef, TrustDomain, User, VerifiedClaims,
 )
 from m8flow_backend.integrations.auth.base.oidc import OidcAuthProvider
-from m8flow_backend.integrations.auth.core import SwitchMode
 from m8flow_backend.integrations.auth.example_keycloak.directory import ExampleKeycloakDirectory
 from m8flow_backend.integrations.auth.example_keycloak.oidc import ExampleKeycloakOidcClient
 from m8flow_backend.integrations.auth.example_keycloak.settings import ExampleKeycloakSettings
@@ -419,6 +453,9 @@ What you got for free, without writing it:
 
 - Login, code exchange, refresh, logout URLs, JWKS caching and signature
   checks (`OidcAuthProvider`, `OidcClient`).
+- The trust policy: `OidcAuthProvider.verify_token` passes every mapped token
+  through `base/trust.py::enforce_trust_policy`, which drops `super-admin`
+  unless the issuer's trust domain is `PLATFORM`.
 - Tenant switching, including graceful degradation when the refresh fails
   (`AuthService.switch_tenant`, because `switch_mode` is `REMINT`).
 - Thin-token enrichment with the AGENTS.md multi-organization rules, and the
@@ -532,19 +569,44 @@ provider.
 
 The active provider is chosen by `M8FLOW_AUTH_PROVIDER`. `create_app()` calls
 `get_auth_provider()` during startup, so registration must happen before that.
+`integrations/auth/factory.py` keeps a registry of named factories. Each
+factory receives the `AuthSettings` envelope and returns an `AuthProvider`.
+There are three ways in:
 
-For a provider in this repo, register it next to Keycloak in
-`integrations/auth/factory.py::_ensure_builtins`:
+- **Built-in.** For a provider in this repo, add a factory to
+  `BUILTIN_PROVIDERS` in `factory.py`, next to `keycloak` and `oidc`. Import
+  the adapter inside the factory, so selecting another provider never loads
+  yours:
 
-```python
-from m8flow_backend.integrations.auth.example_keycloak.provider import ExampleKeycloakOrgsProvider
-from m8flow_backend.integrations.auth.example_keycloak.settings import ExampleKeycloakSettings
+  ```python
+  def _build_example_keycloak_provider(settings: AuthSettings) -> AuthProvider:
+      from m8flow_backend.integrations.auth.example_keycloak.provider import ExampleKeycloakOrgsProvider
+      from m8flow_backend.integrations.auth.example_keycloak.settings import ExampleKeycloakSettings
 
-register_auth_provider(
-    "example-keycloak",
-    lambda settings: ExampleKeycloakOrgsProvider(ExampleKeycloakSettings.from_raw(settings.raw)),
-)
-```
+      return ExampleKeycloakOrgsProvider(ExampleKeycloakSettings.from_raw(settings.raw))
+
+
+  BUILTIN_PROVIDERS = {
+      DEFAULT_AUTH_PROVIDER: _build_keycloak_provider,
+      "oidc": _build_oidc_provider,
+      "example-keycloak": _build_example_keycloak_provider,
+  }
+  ```
+
+- **Entry point.** A package outside this repo ships the provider without
+  editing `factory.py`, by declaring an entry point in the
+  `m8flow.auth_providers` group:
+
+  ```toml
+  [project.entry-points."m8flow.auth_providers"]
+  example-keycloak = "example_pkg.provider:build"
+  ```
+
+  `build(settings: AuthSettings)` returns the provider. Entry points can't
+  replace a built-in name, and one that fails to load is logged and skipped.
+
+- **At run time.** Call `register_auth_provider(name, factory)` before the
+  provider is first resolved, for example in a test.
 
 Then run with `M8FLOW_AUTH_PROVIDER=example-keycloak`.
 
@@ -588,6 +650,25 @@ class TestExampleKeycloakConformance(AuthProviderConformance):
 `tests/unit/m8flow_backend/integrations/auth/test_keycloak_conformance.py`
 has a complete fake Keycloak server (`_FakeKeycloakServer`) you can copy.
 
+For a provider built on standard OIDC, use
+`integrations/auth/testing/fake_oidc_issuer.py::FakeOidcIssuer` instead. It
+serves discovery, JWKS, the token endpoint, RFC 7662 introspection, and
+end-session without any network, with Okta-, Auth0-, or Entra-shaped URLs
+and `RS256` or `ES256` keys:
+
+```python
+issuer = FakeOidcIssuer("https://acme.okta.example/oauth2/default", shape="okta")
+monkeypatch.setattr("requests.get", issuer.get)
+monkeypatch.setattr("requests.post", issuer.post)
+
+code = issuer.issue_code("editor")                       # for issue_authorization_code
+token = issuer.access_token("editor", roles=["editor"])  # extra claims as keyword arguments
+```
+
+`tests/unit/m8flow_backend/integrations/auth/test_oidc_conformance.py` runs
+the conformance suite for the generic `oidc` provider this way and is the
+shortest complete example.
+
 ### Golden claim tests
 
 Record real tokens from your IdP (single tenant, multi-tenant, platform admin,
@@ -620,6 +701,7 @@ RBAC bugs.
 - [ ] `list_memberships` returns every tenant with roles and lane groups, and raises (never returns `[]`) when the IdP is unavailable.
 - [ ] `switch_mode` matches how your IdP re-scopes a token.
 - [ ] Only `base.errors` exceptions escape the provider.
+- [ ] Your package imports no other adapter (`test_auth_layering.py` passes).
 - [ ] Settings are held on the instance; nothing reads `os.environ` per call.
 - [ ] The conformance suite and golden claim tests pass.
 - [ ] Non-admin, multi-tenant manual check done.
@@ -628,3 +710,5 @@ RBAC bugs.
 
 - [How the auth provider works](./how-it-works.md)
 - [JWT token shape](./jwt-token-shape.md)
+- [Configure an OpenID Connect identity provider](../how-to/configure-an-oidc-identity-provider.md)
+- [Architecture decision records](../adr/README.md)

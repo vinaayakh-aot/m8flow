@@ -15,6 +15,7 @@ import requests
 
 from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable
 from m8flow_backend.integrations.auth.keycloak.settings import (
+    keycloak_admin_client_credentials,
     keycloak_admin_password,
     keycloak_admin_user,
     keycloak_url,
@@ -126,10 +127,31 @@ def fetch_master_admin_token() -> str:
     return token
 
 
+_password_grant_warned = threading.Event()
+
+
 def _fetch_master_admin_token_uncached() -> tuple[str, int | None]:
-    """Access token via master-realm admin username/password (Admin API).
-    Returns (access_token, expires_in) -- expires_in may be absent."""
+    """Admin API access token. Returns (access_token, expires_in) --
+    expires_in may be absent.
+
+    With ``M8FLOW_KEYCLOAK_ADMIN_CLIENT_ID``/``_SECRET`` set, a confidential
+    master-realm service account authenticates with the client_credentials
+    grant (RFC 6749 §4.4). Otherwise the master-realm admin username/password
+    are sent to ``admin-cli`` (Resource Owner Password Credentials), which
+    OAuth 2.1 removes; a one-time warning names it as deprecated."""
     url = f"{keycloak_url()}/realms/master/protocol/openid-connect/token"
+    service_account = keycloak_admin_client_credentials()
+    if service_account is not None:
+        client_id, client_secret = service_account
+        return _post_admin_token(
+            url, {"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret}
+        )
+    if not _password_grant_warned.is_set():
+        _password_grant_warned.set()
+        logger.warning(
+            "Keycloak Admin API uses the deprecated password grant; set M8FLOW_KEYCLOAK_ADMIN_CLIENT_ID and "
+            "M8FLOW_KEYCLOAK_ADMIN_CLIENT_SECRET to use a client_credentials service account instead."
+        )
     password = keycloak_admin_password()
     if not password:
         raise ValueError(
@@ -142,6 +164,10 @@ def _fetch_master_admin_token_uncached() -> tuple[str, int | None]:
         "username": username,
         "password": password,
     }
+    return _post_admin_token(url, data)
+
+
+def _post_admin_token(url: str, data: dict[str, str]) -> tuple[str, int | None]:
     try:
         response = requests.post(
             url,

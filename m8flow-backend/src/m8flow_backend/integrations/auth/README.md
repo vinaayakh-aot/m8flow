@@ -12,16 +12,24 @@ vocabulary (Keycloak organizations, realm roles, groups, ...) directly.
 integrations/auth/
 ├── base/            # the neutral contract (interface + domain objects)
 │   ├── provider.py      # AuthProvider (the ABC concrete providers implement)
-│   ├── models.py        # neutral domain objects the seam speaks in
+│   ├── models.py        # neutral domain objects the seam speaks in (incl. TrustDomain, SwitchMode)
 │   ├── capabilities.py  # optional capability ABCs
 │   ├── roles.py         # canonical neutral role vocabulary
 │   ├── errors.py        # neutral error hierarchy raised across the seam
+│   ├── trust.py         # host-owned trust policy (super-admin only from a PLATFORM issuer)
 │   └── oidc.py          # spec-defined OIDC engine (OidcClient/OidcAuthProvider) — subclass this for a new OIDC-compliant provider
+├── core/            # provider-agnostic flows (AuthService, membership cache, claim contract);
+│                    #   core/trust.py and core/switching.py re-export base/trust.py and base/models.SwitchMode
 ├── settings.py      # AuthSettings envelope (provider selection + raw env snapshot)
-├── factory.py       # register_auth_provider / get_auth_provider
-├── testing/         # AuthProviderConformance suite + InMemoryAuthProvider fake — see "Proving a new provider" below
-└── keycloak/        # the reference implementation (KeycloakAuthProvider)
+├── factory.py       # registry: BUILTIN_PROVIDERS, m8flow.auth_providers entry points, get_auth_provider
+├── testing/         # AuthProviderConformance suite, InMemoryAuthProvider fake, FakeOidcIssuer — see "Proving a new provider" below
+├── keycloak/        # the reference implementation (KeycloakAuthProvider), M8FLOW_AUTH_PROVIDER=keycloak (default)
+└── oidc/            # generic, configuration-only OIDC provider (OidcProvider), M8FLOW_AUTH_PROVIDER=oidc
 ```
+
+Layering (enforced by `tests/unit/m8flow_backend/integrations/auth/test_auth_layering.py`):
+`base` imports neither `core` nor an adapter, `core` imports no adapter, and
+`keycloak`/`oidc` never import each other.
 
 Call sites resolve the active provider with `get_auth_provider()` and speak only
 in `base` terms:
@@ -154,7 +162,7 @@ with the provider your call site resolves: `AuthService(get_auth_provider())`.
 | Provider fact (concrete default on `AuthProvider`) | Consumed by `AuthService` for |
 |---|---|
 | `switch_mode` (default `REMINT`) | `switch_tenant` (login finalization / tenant switch), `end_session` (logout) |
-| `trust_domain(claims)` (default: `PLATFORM` iff `is_master_issuer`, else `SHARED`) | `is_platform_session`, the trust policy (`core/trust.py`: `super-admin` only from `PLATFORM`) |
+| `trust_domain(claims)` (default: `PLATFORM` iff `is_master_issuer`, else `SHARED`) | `is_platform_session`, the trust policy (`base/trust.py`: `super-admin` only from `PLATFORM`) |
 | `list_memberships` | `directory_memberships*`, `memberships_for_switcher`, thin-token enrichment |
 | `membership_cache_scope(issuer)` (optional; default: the issuer) | membership-cache isolation between directories |
 | `VerifiedClaims.memberships_complete` / `Membership.roles_complete` (default `False`) | whether token memberships are authoritative (`core/membership.py`) |
@@ -203,9 +211,15 @@ single-active-config**, not per-provider-instance. Helpers read
 different `KeycloakSettings` raises until `reset_keycloak_settings()` (or
 `reset_auth_provider()`) runs. Prefer `get_auth_provider()`.
 
-Keycloak is auto-registered as a builtin in `factory._ensure_builtins`, which
-converts the envelope into `KeycloakSettings.from_env(settings.raw)` before
-constructing `KeycloakAuthProvider`.
+Built-ins live in `factory.BUILTIN_PROVIDERS`: `keycloak` (converts the
+envelope into `KeycloakSettings.from_env(settings.raw)` before constructing
+`KeycloakAuthProvider`) and `oidc` (`OidcSettings.from_env(settings.raw)` →
+`OidcProvider`; env vars documented in
+[`docs/how-to/configure-an-oidc-identity-provider.md`](../../../../../docs/how-to/configure-an-oidc-identity-provider.md)).
+Each factory imports its adapter lazily, so selecting `oidc` never loads
+Keycloak. An out-of-tree package can ship a provider through the
+`m8flow.auth_providers` entry-point group (`build(settings: AuthSettings) ->
+AuthProvider`); entry points cannot override a built-in name.
 
 ## Authoring a new provider
 
@@ -236,7 +250,12 @@ provider class a thin translation layer.
    `issuer_is_allowed`, `audience_is_allowed`, `client_id`,
    `client_auth_params` — `internalize_url` has a no-op default, override
    only if you have a public/internal URL split like Keycloak's Docker
-   networking) plus `OidcAuthProvider.map_claims`. `keycloak/oidc.py` is the
+   networking) plus `OidcAuthProvider.map_claims`. Optional hooks with
+   Keycloak-preserving defaults cover the rest (`scopes`,
+   `extra_authorize_params`, `client_id_for`, `client_auth_headers`,
+   `client_auth_for`, `supported_algorithms`, `leeway_seconds`,
+   `signing_key`, `untrusted_issuer_message`); `oidc/client.py` overrides
+   them all. `keycloak/oidc.py` is the
    worked example: it shrinks to realm-URL templating plus Keycloak's own
    issuer/audience rules on top of this base.
 2. **Optional capabilities:** if your provider mutates the directory or
@@ -273,9 +292,11 @@ a suggestion — it is a subclassable pytest suite asserting the `AuthProvider`
 read every `test_*` method without knowing what a Keycloak realm is. Subclass
 it, override only the hooks above its "override above the divider, never
 below it" marker (how to mint a token, how to register a test user, ...), and
-leave every `test_*` method untouched. Both `InMemoryAuthProvider`
-(`testing/fake.py`, via `test_fake_conformance.py`) and `KeycloakAuthProvider`
-(via `test_keycloak_conformance.py`) run the identical suite — that is the
+leave every `test_*` method untouched. `InMemoryAuthProvider`
+(`testing/fake.py`, via `test_fake_conformance.py`), `KeycloakAuthProvider`
+(via `test_keycloak_conformance.py`) and `OidcProvider` (via
+`test_oidc_conformance.py`, against `testing/fake_oidc_issuer.py`) run the
+identical suite — that is the
 forcing function: an abstraction with only one implementation has no way to
 notice it's leaking, which is how this package's original Keycloak-only
 bypasses accumulated unseen. Where your provider's own shape genuinely can't

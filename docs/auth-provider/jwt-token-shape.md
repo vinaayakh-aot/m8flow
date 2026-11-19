@@ -14,7 +14,7 @@ Before any claim is read, `base/oidc.py` checks:
 | Check | Rule |
 |---|---|
 | Format | A JWT with a header. Malformed tokens get `TokenInvalid("Token is malformed")`. |
-| Algorithm | `RS256` only. |
+| Algorithm | Keycloak provider: `RS256` only. Generic `oidc` provider: the issuer's advertised algorithms from a safe list (never `none` or HS*). |
 | Issuer (`iss`) | Must be trusted before any key is fetched. Keycloak: `<public or internal base>/realms/<realm>`. By default any realm on the configured host is trusted; with `M8FLOW_AUTH_STRICT_ISSUERS=true`, only the shared realm, the master realm and `M8FLOW_KEYCLOAK_TRUSTED_REALMS`. |
 | Signature | Against the issuer's JWKS, found via discovery. Keys are cached for 10 minutes and refetched once on an unknown `kid`. |
 | Required claims | `exp` and `iss`. `sub` is required by the claim mapping. |
@@ -147,7 +147,7 @@ Example: `groups: ["/acme/Administrators", "Designers", "unknown-group"]` plus
 as the global `super-admin` group, never tenant-qualified. It is honoured
 **only from a platform (master realm) issuer**: from any other issuer it is
 dropped from `roles` and from every membership's roles and groups at
-verification time (`integrations/auth/core/trust.py`), whatever claim carried it.
+verification time (`integrations/auth/base/trust.py`), whatever claim carried it.
 
 ### Realm identity claims
 

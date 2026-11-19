@@ -43,6 +43,7 @@ Steps for one task, for readers who already know the basics.
 - [Run the backend and designer from source](how-to/run-from-source.md)
 - [Develop and test m8flow](how-to/develop-and-test.md)
 - [Manage tenants and members](how-to/manage-tenants-and-members.md)
+- [Configure an OpenID Connect identity provider](how-to/configure-an-oidc-identity-provider.md)
 - [Call an external service from a process](how-to/call-external-services.md)
 - [Trigger processes from external systems](how-to/trigger-processes-with-api-keys.md)
 - [Set up the MCP server and the MCP Tools page](how-to/set-up-mcp-tools.md)
@@ -85,6 +86,11 @@ identity provider other than the built-in Keycloak setup.
 - [Identity provider prerequisites](auth-provider/prerequisites.md)
 - [JWT token shape](auth-provider/jwt-token-shape.md)
 - [Write an auth provider](auth-provider/writing-a-provider.md)
+
+### Architecture decisions
+
+[Architecture decision records](adr/README.md) explain the main design
+decisions behind the identity layer and why they were made.
 
 ## Terminology
 

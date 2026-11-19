@@ -1,8 +1,10 @@
 """Resolve the active ``AuthProvider`` from configuration.
 
-Selection key: ``M8FLOW_AUTH_PROVIDER`` (default ``keycloak``). A second
-implementation registers with ``register_auth_provider``; call sites keep
-using ``get_auth_provider()``.
+Selection key: ``M8FLOW_AUTH_PROVIDER`` (default ``keycloak``). Built-ins:
+``keycloak`` and ``oidc`` (any OpenID Connect provider, configured by env
+vars only). Another implementation registers with ``register_auth_provider``
+or ships an ``m8flow.auth_providers`` entry point; call sites keep using
+``get_auth_provider()``.
 
 The process holds one instance (lazy singleton). Request-time code and
 non-request bootstrap both need the provider, and today's Keycloak access is
@@ -18,6 +20,7 @@ none of this module's ~20 existing call sites change.
 """
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 
@@ -32,6 +35,8 @@ __all__ = [
     "register_auth_provider",
     "reset_auth_provider",
 ]
+
+logger = logging.getLogger(__name__)
 
 _registry: dict[str, Callable[[AuthSettings], AuthProvider]] = {}
 _instance: AuthProvider | None = None
@@ -79,16 +84,56 @@ def get_auth_provider() -> AuthProvider:
         return _instance
 
 
-def _ensure_builtins() -> None:
-    if _builtins_registered.is_set():
-        return
+#: Entry-point group an out-of-tree package uses to ship a provider without
+#: editing this file: ``[project.entry-points."m8flow.auth_providers"]``
+#: ``myidp = "my_pkg.provider:build"`` where ``build(settings: AuthSettings)``
+#: returns an ``AuthProvider``. Built-in names cannot be overridden this way.
+AUTH_PROVIDER_ENTRY_POINT_GROUP = "m8flow.auth_providers"
+
+
+def _build_keycloak_provider(settings: AuthSettings) -> AuthProvider:
     from m8flow_backend.integrations.auth.keycloak.provider import KeycloakAuthProvider
     from m8flow_backend.integrations.auth.keycloak.settings import KeycloakSettings
 
-    def _build_keycloak_provider(settings: AuthSettings) -> AuthProvider:
-        return KeycloakAuthProvider(KeycloakSettings.from_env(settings.raw))
+    return KeycloakAuthProvider(KeycloakSettings.from_env(settings.raw))
 
-    register_auth_provider(DEFAULT_AUTH_PROVIDER, _build_keycloak_provider)
+
+def _build_oidc_provider(settings: AuthSettings) -> AuthProvider:
+    from m8flow_backend.integrations.auth.oidc.provider import OidcProvider
+    from m8flow_backend.integrations.auth.oidc.settings import OidcSettings
+
+    return OidcProvider(OidcSettings.from_env(settings.raw))
+
+
+#: Built-in providers. Each factory imports its adapter lazily, so selecting
+#: one never imports another (``M8FLOW_AUTH_PROVIDER=oidc`` never loads Keycloak).
+BUILTIN_PROVIDERS: dict[str, Callable[[AuthSettings], AuthProvider]] = {
+    DEFAULT_AUTH_PROVIDER: _build_keycloak_provider,
+    "oidc": _build_oidc_provider,
+}
+
+
+def _register_entry_point_providers() -> None:
+    from importlib.metadata import entry_points
+
+    for entry_point in entry_points(group=AUTH_PROVIDER_ENTRY_POINT_GROUP):
+        name = entry_point.name.strip().lower()
+        if not name or name in BUILTIN_PROVIDERS or name in _registry:
+            continue
+        try:
+            factory = entry_point.load()
+        except Exception:
+            logger.warning("auth provider entry point %r failed to load", entry_point.name, exc_info=True)
+            continue
+        register_auth_provider(name, factory)
+
+
+def _ensure_builtins() -> None:
+    if _builtins_registered.is_set():
+        return
+    for name, factory in BUILTIN_PROVIDERS.items():
+        _registry[name] = factory  # as before: built-ins win over earlier registrations
+    _register_entry_point_providers()
     _builtins_registered.set()
 
 

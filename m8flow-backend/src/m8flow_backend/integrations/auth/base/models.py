@@ -29,6 +29,24 @@ class TrustDomain(StrEnum):
     TENANT = "tenant"
 
 
+class SwitchMode(StrEnum):
+    """- ``REMINT``: write server-side "active tenant" state, then a refresh
+      grant re-mints the token with it (Keycloak Organizations +
+      RealmInfoMapper).
+    - ``REAUTHORIZE``: a new authorize request scoped to the tenant, silent
+      when the IdP session is alive (Auth0 Organizations).
+    - ``REAUTHENTICATE``: log in at the tenant's own issuer (Keycloak
+      realm-per-tenant).
+    - ``COOKIE_ONLY``: tokens are not tenant-bound; the
+      ``m8flow_selected_tenant`` cookie alone switches.
+    """
+
+    REMINT = "remint"
+    REAUTHORIZE = "reauthorize"
+    REAUTHENTICATE = "reauthenticate"
+    COOKIE_ONLY = "cookie_only"
+
+
 @dataclass(frozen=True)
 class IssuerRef:
     """Opaque routing hint for session-establishment calls (build_login_url,

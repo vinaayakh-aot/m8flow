@@ -10,7 +10,7 @@ Keycloak setup m8flow ships with, then the related environment variables.
 | **OpenID Connect** with a discovery document (`/.well-known/openid-configuration`) and a `jwks_uri` | `base/oidc.py` fetches signing keys from discovery and caches them for 10 minutes. |
 | **Authorization-code flow** with a confidential client (client id + secret, or a private-key JWT) | `/v1.0/login` and `/v1.0/login_return`. |
 | **Refresh tokens** | `/v1.0/refresh`, and the `REMINT` tenant switch. |
-| **RS256-signed JWT access tokens** | Only `RS256` is accepted (`SUPPORTED_ALGS`). Opaque or encrypted access tokens are rejected. |
+| **Signed JWT access tokens** (or an RFC 7662 introspection endpoint) | The Keycloak provider accepts only `RS256` JWTs. The generic `oidc` provider accepts the algorithms its issuer advertises (RS, PS, ES and EdDSA families, never `none` or HS*) and can validate opaque tokens by introspection; see [Configure an OpenID Connect identity provider](../how-to/configure-an-oidc-identity-provider.md). Encrypted access tokens are rejected. |
 | **Required claims `sub`, `iss`, `exp`** | Verification fails without them. |
 | **An audience the backend can check** (`azp` or `aud` naming the client) | See [JWT token shape](./jwt-token-shape.md#standard-claims). |
 | **RP-initiated logout** (`end_session_endpoint`) | `/v1.0/logout`. |

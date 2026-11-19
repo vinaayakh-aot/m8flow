@@ -37,6 +37,14 @@ ALL_CAPABILITIES = ("user_admin", "tenant_admin", "group_admin", "role_admin", "
 _USERNAME = "conformance-user"
 
 
+def _skip_unless_remint(provider: AuthProvider) -> None:
+    """``set_active_tenant`` + ``refresh`` re-minting is the REMINT contract;
+    a cookie-only or re-authorizing provider has no server-side active
+    tenant to reflect, so those clauses do not apply to it."""
+    if SwitchMode(provider.switch_mode) is not SwitchMode.REMINT:
+        pytest.skip("only REMINT providers re-mint the active tenant on refresh")
+
+
 class AuthProviderConformance:
     """Override every method above the divider; leave every ``test_*``
     method below it alone -- those are the contract, not the harness."""
@@ -179,6 +187,7 @@ class AuthProviderConformance:
 
     def test_set_active_tenant_then_refresh_reflects_the_new_tenant(self):
         provider = self.build_provider()
+        _skip_unless_remint(provider)
         issuer = self.issuer()
         code = self.issue_authorization_code(username=_USERNAME)
         tokens = provider.exchange_code(code=code, redirect_uri="https://app.example/cb", issuer=issuer)
@@ -195,6 +204,7 @@ class AuthProviderConformance:
         previous session's tenant (multi-tenant users must always see the
         tenant selector again)."""
         provider = self.build_provider()
+        _skip_unless_remint(provider)
         issuer = self.issuer()
         code = self.issue_authorization_code(username=_USERNAME)
         tokens = provider.exchange_code(code=code, redirect_uri="https://app.example/cb", issuer=issuer)

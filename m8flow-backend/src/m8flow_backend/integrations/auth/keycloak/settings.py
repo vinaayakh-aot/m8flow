@@ -68,6 +68,8 @@ def _resolve_master_client_secret(
 
 STRICT_ISSUERS_ENV = "M8FLOW_AUTH_STRICT_ISSUERS"
 TRUSTED_REALMS_ENV = "M8FLOW_KEYCLOAK_TRUSTED_REALMS"
+ADMIN_CLIENT_ID_ENV = "M8FLOW_KEYCLOAK_ADMIN_CLIENT_ID"
+ADMIN_CLIENT_SECRET_ENV = "M8FLOW_KEYCLOAK_ADMIN_CLIENT_SECRET"
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
@@ -101,6 +103,11 @@ class KeycloakSettings:
     # are trusted, and a token must name this client in ``aud``/``azp``.
     strict_issuers: bool = False
     trusted_realm_names: tuple[str, ...] = ()
+    # Opt-in Admin API service account (OAuth client_credentials grant on a
+    # confidential master-realm client). Unset: the admin username/password
+    # grant is used, as before.
+    admin_client_id: str = ""
+    admin_client_secret: str = ""
 
     @classmethod
     def from_env(cls, raw: Mapping[str, str] | None = None) -> KeycloakSettings:
@@ -171,6 +178,8 @@ class KeycloakSettings:
             master_client_secret=master_client_secret,
             template_realm_name=DEFAULT_SHARED_REALM_NAME,
             strict_issuers=(_get(STRICT_ISSUERS_ENV) or "").lower() in _TRUTHY,
+            admin_client_id=_get(ADMIN_CLIENT_ID_ENV) or "",
+            admin_client_secret=_get(ADMIN_CLIENT_SECRET_ENV) or "",
             trusted_realm_names=tuple(
                 name.strip() for name in (_get(TRUSTED_REALMS_ENV) or "").split(",") if name.strip()
             ),
@@ -248,6 +257,15 @@ def keycloak_admin_user() -> str:
 
 def keycloak_admin_password() -> str:
     return current_settings().keycloak_admin_password
+
+
+def keycloak_admin_client_credentials() -> tuple[str, str] | None:
+    """``(client_id, client_secret)`` of the Admin API service account, or
+    ``None`` when it is not configured (password grant)."""
+    settings = current_settings()
+    if settings.admin_client_id and settings.admin_client_secret:
+        return settings.admin_client_id, settings.admin_client_secret
+    return None
 
 
 def shared_realm_name() -> str:
