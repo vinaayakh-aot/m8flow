@@ -5,7 +5,7 @@ vi.mock('./auth', () => ({
   resumeLoginAfterLogout: vi.fn(),
 }));
 
-import { apiGet, ApiError } from './api';
+import { apiGet, apiPost, ApiError } from './api';
 
 function makeResponse(opts: { ok: boolean; status: number; body?: unknown }) {
   return {
@@ -107,5 +107,39 @@ describe('apiGet', () => {
       expect((error as ApiError).automaticStepErrorMessage).toBe('Connector returned HTTP 503.');
       expect((error as ApiError).processInstanceId).toBe(42);
     }
+  });
+});
+
+describe('apiGet after a write', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('does not join a GET that started before a write to the server', async () => {
+    // PRC-47: the page started loading groups, a new group was created, and the
+    // dialog's groups request joined the older in-flight one and missed it.
+    let releaseFirst: (value: unknown) => void = () => undefined;
+    const firstGet = new Promise((resolve) => {
+      releaseFirst = resolve;
+    });
+    let gets = 0;
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') !== 'GET') {
+        return Promise.resolve(makeResponse({ ok: true, status: 201, body: { id: 'child' } }));
+      }
+      gets += 1;
+      if (gets === 1) return firstGet.then(() => makeResponse({ ok: true, status: 200, body: ['parent'] }));
+      return Promise.resolve(makeResponse({ ok: true, status: 200, body: ['parent', 'child'] }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const stale = apiGet<string[]>('/v1.0/m8flow/process-groups');
+    await apiPost('/v1.0/m8flow/process-groups', { id: 'child' });
+    const fresh = apiGet<string[]>('/v1.0/m8flow/process-groups');
+    releaseFirst(undefined);
+
+    expect(await fresh).toEqual(['parent', 'child']);
+    expect(await stale).toEqual(['parent']);
   });
 });

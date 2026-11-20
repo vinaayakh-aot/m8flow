@@ -544,4 +544,55 @@ describe('ProcessesPage', () => {
     );
     expect(screen.queryByRole('button', { name: 'Create process model' })).not.toBeInTheDocument();
   });
+  it('keeps Publish in the row menu while permissions are re-checked after a status change (PRC-12)', { timeout: 15000 }, async () => {
+    // After Unpublish the list reloads. The permission check for the reloaded
+    // rows is still in flight, but the model's publish permission did not
+    // change, so the menu must keep offering Publish instead of dropping it.
+    const user = userEvent.setup();
+    let status = 'published';
+    let permissionChecks = 0;
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/v1.0/permissions-check')) {
+        permissionChecks += 1;
+        if (permissionChecks > 1) return new Promise(() => undefined);
+        const body = JSON.parse(String(init?.body ?? '{}')) as { requests_to_check: Record<string, string[]> };
+        const results = Object.fromEntries(Object.keys(body.requests_to_check).map((path) => [path, { POST: true }]));
+        return { ok: true, status: 200, json: async () => ({ results }) };
+      }
+      if (init?.method === 'PUT') {
+        status = 'draft';
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [
+          {
+            id: 'finance/invoice-approval',
+            display_name: 'Invoice Approval',
+            group_id: 'finance',
+            group_display_name: 'Finance',
+            last_run_at: null,
+            runs_30d: 0,
+            status,
+            working_revision: 3,
+          },
+        ],
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderWithOutlet({
+      scopedTenantId: 't1', selectedTenantId: 't1', isSuperAdmin: false,
+      canManageProcesses: true, canManageProcessModels: true,
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'More actions' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Unpublish' }));
+    await waitFor(() => expect(screen.getByText('Draft')).toBeInTheDocument());
+    await waitFor(() => expect(permissionChecks).toBe(2));
+
+    await user.click(screen.getByRole('button', { name: 'More actions' }));
+    expect(await screen.findByRole('menuitem', { name: 'Publish' })).toBeInTheDocument();
+  });
 });

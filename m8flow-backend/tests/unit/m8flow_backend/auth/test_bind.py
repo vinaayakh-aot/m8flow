@@ -135,8 +135,10 @@ def test_group_sync_reconciles_pending_tasks_on_every_sync(app, db_session, monk
     lane_group_id = resolve_lane_assignment_id("Submitters", tenant.id)
     lane_group = db_session.get(GroupModel, lane_group_id)
     assert lane_group is not None
-    assert lane_group.name == "t1:Submitters"
-    assert lane_group.identifier == "t1:Submitters"
+    # Stored in m8flow-core's canonical lowercase form, so request-time sync and
+    # core's lane resolution never rewrite the row back and forth.
+    assert lane_group.name == "t1:submitters"
+    assert lane_group.identifier == "t1:submitters"
     assert (
         db_session.query(UserGroupAssignmentModel)
         .filter_by(user_id=user.id, group_id=lane_group_id)
@@ -349,7 +351,9 @@ def test_group_sync_assigns_existing_lane_task_without_claiming_it(app, db_sessi
     assignments = db_session.query(WorkItemUserModel).filter_by(work_item_id=task.id).all()
     lane_group = db_session.get(GroupModel, lane_group_id)
     assert lane_group is not None
-    assert lane_group.identifier == f"{tenant.id}:Submitters"
+    # Stored in m8flow-core's canonical lowercase form, so request-time sync and
+    # core's lane resolution never rewrite the row back and forth.
+    assert lane_group.identifier == f"{tenant.id}:submitters"
     assert [(assignment.user_id, assignment.added_by) for assignment in assignments] == [
         (user.id, "lane_assignment")
     ]

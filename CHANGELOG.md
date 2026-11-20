@@ -10,6 +10,17 @@ after you upgrade.
 
 ## [Unreleased]
 
+### Added
+
+* A configuration-only `oidc` auth provider (`M8FLOW_AUTH_PROVIDER=oidc`) for any OpenID Connect identity provider; see [Configure an OpenID Connect identity provider](docs/how-to/configure-an-oidc-identity-provider.md). Keycloak stays the default and is unchanged.
+* Optional Keycloak Admin API service account (`M8FLOW_KEYCLOAK_ADMIN_CLIENT_ID` / `M8FLOW_KEYCLOAK_ADMIN_CLIENT_SECRET`, client_credentials grant). Without it the admin password grant is used as before, and a deprecation warning is logged.
+
+### Fixed
+
+* Concurrent requests no longer deadlock on workflow lane groups: request-time group sync stores lane groups in m8flow-core's lowercase form instead of rewriting them on every request.
+* The process list keeps a model's Publish and Start actions in its row menu while permissions are re-checked after a status change.
+* The designer no longer serves a list loaded before a change you just made (for example, a new process group missing from the New process model dialog).
+
 ## [2.0.0] - 2026-11-11
 
 ### Added

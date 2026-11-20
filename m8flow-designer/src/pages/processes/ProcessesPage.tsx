@@ -84,8 +84,11 @@ export default function ProcessesPage() {
     }).catch(() => { if (active) setAllowedModelActions(undefined); });
     return () => { active = false; };
   }, [models, needsTenantForWrite, scopedTenantId]);
-  const currentActions = allowedModelActions?.models === models && allowedModelActions.tenantId === scopedTenantId
-    ? allowedModelActions : undefined;
+  // Keyed by model id and tenant, not by the list object: a reload after a
+  // status change keeps each model's last answer until the re-check returns,
+  // so a row menu never briefly drops an action the user still has. Models
+  // not checked yet are absent from the sets and stay hidden.
+  const currentActions = allowedModelActions?.tenantId === scopedTenantId ? allowedModelActions : undefined;
   const [owners, setOwners] = useState<ProcessInstanceOwnerOption[]>([]);
   const [ownerFilter, setOwnerFilter] = useState('all');
   const [loading, setLoading] = useState(true);

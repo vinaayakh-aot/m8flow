@@ -547,3 +547,38 @@ def test_permission_seed_version_survives_removed_process_start_grant(db_session
         "t1:editor:process.start",
     )
     assert identity.tenant_permission_seed_current(db_session, tenant_id="t1") is True
+
+
+def test_lane_group_sync_agrees_with_core_canonical_form_and_stops_rewriting(db_session):
+    """Request-time lane sync and core's workflow lane resolution must agree on
+    the stored identifier. Otherwise each rewrites the same m8f_group row on
+    every request/task, and concurrent requests deadlock on it."""
+    from sqlalchemy import event
+
+    from m8flow_core.models.group import GroupModel
+    from m8flow_core.services.lane_assignment import find_or_create_lane_group, resolve_lane_assignment_id
+
+    tenant = identity.ensure_tenant(db_session, tenant_id="T1", slug="t1")
+    user = identity.ensure_user(db_session, username="submitter", service="https://kc/realms/m8flow", service_id="s1")
+    identity.ensure_membership(db_session, user, tenant)
+    identity.sync_lane_groups(db_session, user=user, tenant_id=tenant.id, lane_group_identifiers=["Submitters"])
+    find_or_create_lane_group(db_session, tenant_id=tenant.id, lane="Submitters")
+    db_session.commit()
+
+    updates: list[int] = []
+
+    def _count(mapper, connection, target):
+        updates.append(target.id)
+
+    event.listen(GroupModel, "after_update", _count)
+    try:
+        for _ in range(3):
+            identity.sync_lane_groups(db_session, user=user, tenant_id=tenant.id, lane_group_identifiers=["Submitters"])
+            find_or_create_lane_group(db_session, tenant_id=tenant.id, lane="Submitters")
+            db_session.commit()
+    finally:
+        event.remove(GroupModel, "after_update", _count)
+
+    group = db_session.get(GroupModel, resolve_lane_assignment_id("Submitters", tenant.id))
+    assert group.identifier == group.name == "t1:submitters"
+    assert updates == []

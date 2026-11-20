@@ -394,6 +394,7 @@ def sync_lane_groups(
     two concerns separate: these assignments are only used by the workflow
     task reconciler and do not grant any permission by themselves.
     """
+    from m8flow_core.services.lane_assignment import lane_group_identifier as canonical_lane_group_identifier
     from m8flow_core.services.lane_assignment import resolve_lane_assignment_id
 
     changed = False
@@ -401,7 +402,11 @@ def sync_lane_groups(
         lane_name = str(identifier).strip().strip("/").split("/")[-1].strip()
         if not lane_name:
             continue
-        lane_group_identifier = f"{tenant_id}:{lane_name}"
+        # Store exactly what m8flow-core stores (lowercase ``tenant:lane``).
+        # Core rewrites any other spelling whenever it resolves the lane, so a
+        # host-side display spelling would flip the same row back and forth on
+        # every request and task, and concurrent requests deadlock on it.
+        lane_group_identifier = canonical_lane_group_identifier(lane_name, tenant_id)
         lane_group_id = resolve_lane_assignment_id(lane_name, tenant_id=tenant_id)
         group = session.get(GroupModel, lane_group_id)
         if group is None:
@@ -413,23 +418,17 @@ def sync_lane_groups(
             )
             session.add(group)
             session.flush()
-        if group.identifier == lane_name and tenant_id:
+        stored = group.identifier.strip() if isinstance(group.identifier, str) else None
+        if stored is not None and tenant_id and stored.casefold() == lane_name.casefold():
+            # Legacy row keyed by the bare lane name: upgrade it once.
             group.name = lane_group_identifier
             group.identifier = lane_group_identifier
             session.flush()
-        elif (
-            isinstance(group.identifier, str)
-            and group.identifier.casefold() == lane_group_identifier.casefold()
-        ):
-            # m8flow-core canonicalizes lane identifiers to lowercase,
-            # while directory group names preserve their display casing.
-            # Treat that case-only difference as the same tenant-scoped lane
-            # group and retain the directory spelling for local readability.
-            if group.identifier != lane_group_identifier or group.name != lane_group_identifier:
-                group.name = lane_group_identifier
-                group.identifier = lane_group_identifier
-                session.flush()
-        elif group.identifier != lane_group_identifier:
+        elif stored is not None and stored.casefold() == lane_group_identifier:
+            # Same tenant lane group (core's form, or an older display
+            # spelling core will canonicalize itself): never rewrite it here.
+            pass
+        else:
             LOGGER.warning(
                 "Skipping lane group id collision for %s (existing identifier=%s)",
                 lane_group_identifier,

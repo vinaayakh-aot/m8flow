@@ -44,7 +44,9 @@ test.describe('Process Modeler: task settings panel', () => {
     // Monaco pattern, rather than a role locator that Monaco doesn't expose.
     const marker = `e2e-instructions-${Date.now()}`;
     await dialog.locator('.monaco-editor').click();
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+    // Monaco picks keybindings from the user agent, and the Desktop Chrome
+    // device reports Windows on every host, so select-all is Control+A.
+    await page.keyboard.press('Control+A');
     await page.keyboard.type(marker);
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog).toHaveCount(0);
@@ -134,7 +136,9 @@ test.describe('Process Modeler: script tests', () => {
     const dialog = page.getByRole('dialog', { name: 'Edit Script — Calculate totals' });
     await expect(dialog).toBeVisible();
     await dialog.locator('.monaco-editor').click();
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+    // Monaco picks keybindings from the user agent, and the Desktop Chrome
+    // device reports Windows on every host, so select-all is Control+A.
+    await page.keyboard.press('Control+A');
     await page.keyboard.type('x = 2');
     await dialog.getByRole('tab', { name: 'Unit tests' }).click();
     await dialog.getByRole('button', { name: 'Create unit test' }).click();

@@ -24,6 +24,12 @@ KNOWN_DIFFERENCES = {
     # Core declares UniqueConstraint(work_item_id, user_id); the host schema
     # enforces the same pair as the primary key (pk_work_item_user).
     ("add_constraint", "work_item_user", ("work_item_id", "user_id")),
+    # Core declares bpmn_process.guid with ``unique=True``; its name only comes
+    # from the naming convention at DDL time, so autogenerate pairs the
+    # unnamed ORM constraint with the identical ``uq_bpmn_process_guid`` as a
+    # remove + add. Same columns, same name once created.
+    ("remove_constraint", "bpmn_process", ("guid",)),
+    ("add_constraint", "bpmn_process", ("guid",)),
 }
 
 

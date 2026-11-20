@@ -201,8 +201,20 @@ async function fetchWithAuthRetry(
  * unlike the JSON-only routes apiGet was built for). Throws ApiError with
  * the real HTTP method on failure, not a hardcoded 'GET'.
  */
+// Bumped when any write (non-GET) starts and when it settles. An in-flight GET
+// that began in an older generation may predate the write, so apiGet never
+// joins it (PRC-47: a dialog joined a group list loaded before a new group).
+let writeGeneration = 0;
+
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const response = await fetchWithAuthRetry(path, init);
+  const isWrite = (init.method ?? 'GET').toUpperCase() !== 'GET';
+  if (isWrite) writeGeneration += 1;
+  let response: Response;
+  try {
+    response = await fetchWithAuthRetry(path, init);
+  } finally {
+    if (isWrite) writeGeneration += 1;
+  }
   if (!response.ok) {
     const serverError = await readServerError(response);
     throw new ApiError(
@@ -233,7 +245,7 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
  * path. Cleared when the request settles so a later load (refresh, tenant
  * change) still fetches.
  */
-const inFlightGets = new Map<string, Promise<unknown>>();
+const inFlightGets = new Map<string, { generation: number; request: Promise<unknown> }>();
 
 /**
  * Thin authenticated GET against m8flow-backend. Uses the access_token cookie
@@ -241,20 +253,22 @@ const inFlightGets = new Map<string, Promise<unknown>>();
  */
 export async function apiGet<T>(path: string): Promise<T> {
   const existing = inFlightGets.get(path);
-  if (existing) {
-    return existing as Promise<T>;
+  if (existing && existing.generation === writeGeneration) {
+    return existing.request as Promise<T>;
   }
-  const request = (async () => {
+  const entry = { generation: writeGeneration, request: Promise.resolve() as Promise<unknown> };
+  entry.request = (async () => {
     const response = await apiFetch(path, {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
     return (await response.json()) as T;
   })().finally(() => {
-    inFlightGets.delete(path);
+    // Only clear our own entry: a newer GET may have replaced it after a write.
+    if (inFlightGets.get(path) === entry) inFlightGets.delete(path);
   });
-  inFlightGets.set(path, request);
-  return request;
+  inFlightGets.set(path, entry);
+  return entry.request as Promise<T>;
 }
 
 const ORGANIZATION_MEMBERSHIPS_PATH = '/v1.0/m8flow/organization-memberships';
