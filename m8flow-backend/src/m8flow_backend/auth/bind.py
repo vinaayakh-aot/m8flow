@@ -67,6 +67,7 @@ _BASE_TENANT_CONTEXT_EXEMPT_PATH_PREFIXES: tuple[str, ...] = (
     "/v1.0/refresh",
     "/v1.0/tenants/check",
     "/v1.0/m8flow/tenant-login-url",
+    "/v1.0/m8flow/auth-config",
     "/v1.0/m8flow/organization-memberships",
     "/v1.0/m8flow/tenant-realms",
     "/v1.0/m8flow/create-tenant",

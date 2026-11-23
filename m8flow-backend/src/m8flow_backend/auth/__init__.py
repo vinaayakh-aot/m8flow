@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from m8flow_core.models.user import UserModel
 from m8flow_backend.errors import ApiError
-from m8flow_backend.integrations.auth.base.models import IssuerRef, Membership, VerifiedClaims
+from m8flow_backend.integrations.auth.base.models import IssuerRef, Membership, TenantRef, VerifiedClaims
 from m8flow_backend.auth.tenant_context import (
     SELECTED_TENANT_COOKIE_NAME,
     get_context_tenant_id,
@@ -274,6 +274,18 @@ def try_finalize_shared_realm_session(redirect_url: str):
     )
     session.flush()
 
+    # REAUTHORIZE providers (Auth0 Organizations) bind a token to one tenant:
+    # sign in again through that tenant, silently while the IdP session lives.
+    reauthorize = _reauthorize_for_tenant(
+        claims=claims,
+        identifier=identifier,
+        redirect_url=redirect_url,
+        tenant_ref=TenantRef(id=selected_tenant_id, alias=tenant_alias),
+    )
+    if reauthorize is not None:
+        set_selected_tenant_cookie(reauthorize, selected_tenant_id)
+        return reauthorize
+
     # Option D (map ticket 08/10): make the Keycloak-minted token carry the
     # target org's claims. Record the active org on the user (RealmInfoMapper
     # reads m8flow_active_tenant), then re-mint via a plain refresh_token grant
@@ -296,6 +308,31 @@ def try_finalize_shared_realm_session(redirect_url: str):
     # Cookie stays authoritative regardless of the re-mint outcome.
     set_selected_tenant_cookie(response, selected_tenant_id)
     return response
+
+
+def _reauthorize_for_tenant(*, claims: VerifiedClaims, identifier: str, redirect_url: str, tenant_ref: TenantRef):
+    """For a ``REAUTHORIZE`` provider whose token is not yet for the target
+    tenant: a redirect that signs in again through that tenant. ``None`` for
+    every other provider, when the token already names the tenant, or when the
+    provider can't build the URL (the switch then stays cookie-only)."""
+    from m8flow_backend.integrations.auth import get_auth_provider
+    from m8flow_backend.integrations.auth.base.errors import AuthProviderError
+    from m8flow_backend.integrations.auth.base.models import SwitchMode
+    from m8flow_backend.integrations.auth.core import AuthService
+
+    if AuthService(get_auth_provider()).switch_mode is not SwitchMode.REAUTHORIZE:
+        return None
+    active = claims.active_tenant_ref
+    wanted = {value for value in (tenant_ref.id, tenant_ref.alias) if value}
+    if active is not None and {value for value in (active.id, active.alias) if value} & wanted:
+        return None
+    from m8flow_backend.routes.login_controller import start_tenant_login
+
+    try:
+        return start_tenant_login(identifier=identifier, redirect_url=redirect_url, tenant_ref=tenant_ref)
+    except AuthProviderError:
+        logger.warning("tenant switch: re-authorization URL unavailable; cookie-only switch", exc_info=True)
+        return None
 
 
 def _remint_active_tenant_token(*, username: str, identifier: str, tenant_id: str):

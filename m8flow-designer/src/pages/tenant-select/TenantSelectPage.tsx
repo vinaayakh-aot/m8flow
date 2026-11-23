@@ -11,11 +11,15 @@ import {
   finalizeTenantLogin,
   getCurrentUser,
   getOrganizationMemberships,
+  GLOBAL_ADMIN_LANDING_PATH,
   isLoggedIn,
   login,
+  loginAsPlatformAdmin,
   logout,
+  offersDesignerPlatformLogin,
   type OrganizationMembership,
 } from '@/lib/auth';
+import { fetchAuthConfig, fetchSessionView } from '@/lib/authSession';
 
 function designerRootUrl(): string {
   return `${window.location.origin}/`;
@@ -65,6 +69,11 @@ export default function TenantSelectPage() {
   const [retryNonce, setRetryNonce] = useState(0);
   const autoFinalizeStarted = useRef(false);
   const autoSignInStarted = useRef(false);
+  const [platformSession, setPlatformSession] = useState(false);
+  // Keycloak's login theme renders its own "Platform Admin Sign In" link, so
+  // the default stays a straight redirect to the IdP. Other providers with a
+  // platform issuer get a designer-owned choice instead (last-known config).
+  const [showSignInChoice, setShowSignInChoice] = useState(() => !loggedIn && offersDesignerPlatformLogin());
   // Seeded from tokenOrganizations (not left `null` until an effect runs) so
   // <Select> is controlled from its very first render — starting `undefined`
   // and flipping to a string once an effect sets it trips React's "Select is
@@ -84,13 +93,30 @@ export default function TenantSelectPage() {
     // master realm via the "Platform Admin Sign In" link Keycloak's own login
     // page renders (see keycloak/themes/m8flow/login/login.ftl +
     // masterRealmLogin.js), which reuses the redirect_url/state this call sets.
-    if (loggedIn || autoSignInStarted.current) {
+    // A first visit has no cached provider config yet: ask the public
+    // auth-config endpoint once before redirecting, so a non-Keycloak
+    // provider's platform-admin choice shows on the very first visit too.
+    // Any failure keeps the straight redirect.
+    if (loggedIn || autoSignInStarted.current || showSignInChoice) {
       return;
     }
     autoSignInStarted.current = true;
-    clearSelectedTenantCookie();
-    login({ redirectUrl: designerRootUrl() });
-  }, [loggedIn]);
+    let ignore = false;
+    void fetchAuthConfig().then((config) => {
+      if (ignore) {
+        return;
+      }
+      if (offersDesignerPlatformLogin(config)) {
+        setShowSignInChoice(true);
+        return;
+      }
+      clearSelectedTenantCookie();
+      login({ redirectUrl: designerRootUrl() });
+    });
+    return () => {
+      ignore = true;
+    };
+  }, [loggedIn, showSignInChoice]);
 
   useEffect(() => {
     if (!loggedIn) {
@@ -103,12 +129,27 @@ export default function TenantSelectPage() {
     // membership list, so its length can never be trusted to decide
     // auto-finalize vs. show-selector for a multi-tenant user.
     let ignore = false;
-    fetchOrganizationMemberships()
-      .then((resolved) => {
+    // Refresh the last-known provider config for the next logged-out visit.
+    void fetchAuthConfig();
+    // The neutral session view decides "platform session" for any provider
+    // (Keycloak master realm or another IdP's platform issuer) and fills the
+    // token's active tenant when the JWT isn't Keycloak-shaped.
+    Promise.all([fetchOrganizationMemberships(), fetchSessionView()])
+      .then(([resolved, sessionView]) => {
         if (ignore) {
           return;
         }
-        setOrganizations(mergeOrganizationMemberships(tokenOrganizations, resolved));
+        if (sessionView?.is_platform_session) {
+          setPlatformSession(true);
+          window.location.assign(`${window.location.origin}${GLOBAL_ADMIN_LANDING_PATH}`);
+          return;
+        }
+        setOrganizations(
+          mergeOrganizationMemberships(
+            tokenOrganizations.length > 0 ? tokenOrganizations : getOrganizationMemberships(),
+            resolved,
+          ),
+        );
         setDirectoryFailed(false);
         setDirectoryResolved(true);
       })
@@ -135,6 +176,7 @@ export default function TenantSelectPage() {
       !loggedIn ||
       !directoryResolved ||
       directoryFailed ||
+      platformSession ||
       organizations.length !== 1 ||
       autoFinalizeStarted.current
     ) {
@@ -142,7 +184,7 @@ export default function TenantSelectPage() {
     }
     autoFinalizeStarted.current = true;
     finalizeTenantLogin(organizations[0]);
-  }, [loggedIn, directoryResolved, directoryFailed, organizations]);
+  }, [loggedIn, directoryResolved, directoryFailed, platformSession, organizations]);
 
   useEffect(() => {
     if (!loggedIn || organizations.length < 2) {
@@ -153,7 +195,46 @@ export default function TenantSelectPage() {
     }
   }, [loggedIn, organizations, selectedAlias]);
 
-  if (!loggedIn) {
+  if (!loggedIn && showSignInChoice) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-background px-6 text-foreground">
+        <div className="w-full max-w-md space-y-6 rounded-2xl border-t-4 border-t-primary bg-card p-8 shadow-lg">
+          <div className="space-y-2">
+            <h1 className="font-display text-3xl font-semibold tracking-tight">{t('tenantSelect.signIn.title')}</h1>
+            <p className="text-sm text-muted-foreground">{t('tenantSelect.signIn.description')}</p>
+          </div>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <Button
+              type="button"
+              variant="pill"
+              size="pill"
+              onClick={() => {
+                clearSelectedTenantCookie();
+                login({ redirectUrl: designerRootUrl() });
+              }}
+              data-testid="sign-in-button"
+              className="bg-primary text-primary-foreground hover:bg-primary/80"
+            >
+              {t('tenantSelect.signIn.signIn')}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                clearSelectedTenantCookie();
+                loginAsPlatformAdmin({ promptLogin: true });
+              }}
+              data-testid="platform-admin-sign-in-button"
+            >
+              {t('tenantSelect.signIn.platformAdmin')}
+            </Button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  if (!loggedIn || platformSession) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-background px-6 text-foreground">
         <p className="text-sm text-muted-foreground" data-testid="sign-in-redirecting">

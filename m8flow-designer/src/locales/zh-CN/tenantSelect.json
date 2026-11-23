@@ -22,5 +22,11 @@
     "description": "选择您要在其中工作的组织。",
     "tenantLabel": "租户",
     "placeholder": "选择组织"
+  },
+  "signIn": {
+    "title": "登录",
+    "description": "登录到您的组织，或以平台管理员身份登录。",
+    "signIn": "登录",
+    "platformAdmin": "平台管理员登录"
   }
 }

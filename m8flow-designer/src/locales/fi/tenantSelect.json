@@ -22,5 +22,11 @@
     "description": "Valitse organisaatio, jossa haluat työskennellä.",
     "tenantLabel": "Vuokraaja",
     "placeholder": "Valitse organisaatio"
+  },
+  "signIn": {
+    "title": "Kirjaudu sisään",
+    "description": "Kirjaudu organisaatioosi tai alustan ylläpitäjänä.",
+    "signIn": "Kirjaudu sisään",
+    "platformAdmin": "Kirjaudu alustan ylläpitäjänä"
   }
 }

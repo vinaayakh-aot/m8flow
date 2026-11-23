@@ -25,6 +25,7 @@ const mockFetchOrganizationMemberships = vi.fn().mockResolvedValue([]);
 
 vi.mock('@/lib/auth', () => ({
   isSuperAdmin: () => mockIsSuperAdmin(),
+  needsSessionViewForSuperAdmin: () => false,
   getSelectedTenantId: () => mockGetSelectedTenantId(),
   getActiveTenantDisplayLabel: (extra?: unknown) => mockGetActiveTenantDisplayLabel(extra),
 }));

@@ -1,8 +1,8 @@
 """Resolve the active ``AuthProvider`` from configuration.
 
 Selection key: ``M8FLOW_AUTH_PROVIDER`` (default ``keycloak``). Built-ins:
-``keycloak`` and ``oidc`` (any OpenID Connect provider, configured by env
-vars only). Another implementation registers with ``register_auth_provider``
+``keycloak``, ``oidc`` (any OpenID Connect provider, configured by env
+vars only) and ``auth0`` (Auth0 Organizations as tenants). Another implementation registers with ``register_auth_provider``
 or ships an ``m8flow.auth_providers`` entry point; call sites keep using
 ``get_auth_provider()``.
 
@@ -105,11 +105,19 @@ def _build_oidc_provider(settings: AuthSettings) -> AuthProvider:
     return OidcProvider(OidcSettings.from_env(settings.raw))
 
 
+def _build_auth0_provider(settings: AuthSettings) -> AuthProvider:
+    from m8flow_backend.integrations.auth.auth0.provider import Auth0Provider
+    from m8flow_backend.integrations.auth.auth0.settings import Auth0Settings
+
+    return Auth0Provider(Auth0Settings.from_env(settings.raw))
+
+
 #: Built-in providers. Each factory imports its adapter lazily, so selecting
 #: one never imports another (``M8FLOW_AUTH_PROVIDER=oidc`` never loads Keycloak).
 BUILTIN_PROVIDERS: dict[str, Callable[[AuthSettings], AuthProvider]] = {
     DEFAULT_AUTH_PROVIDER: _build_keycloak_provider,
     "oidc": _build_oidc_provider,
+    "auth0": _build_auth0_provider,
 }
 
 

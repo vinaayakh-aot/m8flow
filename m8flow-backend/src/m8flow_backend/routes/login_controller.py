@@ -37,7 +37,7 @@ from flask import Response, jsonify, redirect, request
 from m8flow_backend.errors import ApiError
 from m8flow_backend.integrations.auth import get_auth_provider
 from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable, TokenInvalid
-from m8flow_backend.integrations.auth.base.models import IssuerRef
+from m8flow_backend.integrations.auth.base.models import IssuerRef, TenantRef
 from m8flow_backend.auth.tenant_context import SELECTED_TENANT_COOKIE_NAME
 from m8flow_backend.routes.session_cookies import (
     clear_session_cookie,
@@ -132,17 +132,39 @@ def login() -> Response:
     return _start_login(identifier=identifier, redirect_url=redirect_url, prompt=prompt, restarted=False)
 
 
-def _start_login(*, identifier: str, redirect_url: str, prompt: str | None, restarted: bool) -> Response:
+def start_tenant_login(*, identifier: str, redirect_url: str, tenant_ref: TenantRef) -> Response:
+    """Sign in again through one tenant (``SwitchMode.REAUTHORIZE`` providers).
+    Raises the provider's ``AuthProviderError`` when it can't build the URL."""
+    return _start_login(identifier=identifier, redirect_url=redirect_url, prompt=None, restarted=False,
+                        tenant_ref=tenant_ref)
+
+
+def _start_login(
+    *,
+    identifier: str,
+    redirect_url: str,
+    prompt: str | None,
+    restarted: bool,
+    tenant_ref: TenantRef | None = None,
+) -> Response:
     nonce = secrets.token_urlsafe(24)
     state = _encode_state(
         authentication_identifier=identifier, redirect_url=redirect_url, nonce=nonce, restarted=restarted
     )
-    auth_url = get_auth_provider().build_login_url(
-        redirect_uri=_redirect_uri(),
-        state=state,
-        issuer=IssuerRef(value=identifier),
-        prompt=prompt,
-    )
+    if tenant_ref is not None:
+        auth_url = get_auth_provider().build_tenant_login_url(
+            redirect_uri=_redirect_uri(),
+            state=state,
+            issuer=IssuerRef(value=identifier),
+            tenant_ref=tenant_ref,
+        )
+    else:
+        auth_url = get_auth_provider().build_login_url(
+            redirect_uri=_redirect_uri(),
+            state=state,
+            issuer=IssuerRef(value=identifier),
+            prompt=prompt,
+        )
 
     response = redirect(auth_url)
     # httpOnly + scoped to the callback path: only ever read back by login_return,

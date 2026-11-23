@@ -37,10 +37,12 @@ def _imports(package: str) -> set[tuple[str, str]]:
 @pytest.mark.parametrize(
     ("package", "forbidden"),
     [
-        ("base", (f"{_PKG}.core", f"{_PKG}.keycloak", f"{_PKG}.oidc")),
-        ("core", (f"{_PKG}.keycloak", f"{_PKG}.oidc")),
-        ("oidc", (f"{_PKG}.keycloak",)),
-        ("keycloak", (f"{_PKG}.oidc",)),
+        ("base", (f"{_PKG}.core", f"{_PKG}.keycloak", f"{_PKG}.oidc", f"{_PKG}.auth0")),
+        ("core", (f"{_PKG}.keycloak", f"{_PKG}.oidc", f"{_PKG}.auth0")),
+        ("oidc", (f"{_PKG}.keycloak", f"{_PKG}.auth0")),
+        ("keycloak", (f"{_PKG}.oidc", f"{_PKG}.auth0")),
+        # auth0 builds on the generic oidc provider, never on Keycloak.
+        ("auth0", (f"{_PKG}.keycloak",)),
     ],
 )
 def test_auth_packages_respect_the_layering(package, forbidden):
@@ -50,10 +52,11 @@ def test_auth_packages_respect_the_layering(package, forbidden):
     assert violations == []
 
 
-def test_selecting_oidc_never_imports_the_keycloak_adapter(tmp_path):
+@pytest.mark.parametrize(("name", "expected"), [("oidc", "OidcProvider"), ("auth0", "Auth0Provider")])
+def test_selecting_a_non_keycloak_provider_never_imports_the_keycloak_adapter(tmp_path, name, expected):
     script = (
         "import os, sys\n"
-        "os.environ.update({'M8FLOW_BACKEND_ENV': 'unit_testing', 'M8FLOW_AUTH_PROVIDER': 'oidc',"
+        f"os.environ.update({{'M8FLOW_BACKEND_ENV': 'unit_testing', 'M8FLOW_AUTH_PROVIDER': '{name}',"
         " 'M8FLOW_OIDC_ISSUER': 'https://idp.example/', 'M8FLOW_OIDC_CLIENT_ID': 'c'})\n"
         "from m8flow_backend.integrations.auth import get_auth_provider\n"
         "provider = get_auth_provider()\n"
@@ -65,11 +68,11 @@ def test_selecting_oidc_never_imports_the_keycloak_adapter(tmp_path):
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.split() == ["OidcProvider", "False"]
+    assert result.stdout.split() == [expected, "False"]
 
 
-def test_builtin_providers_are_keycloak_and_oidc():
-    assert sorted(factory.BUILTIN_PROVIDERS) == ["keycloak", "oidc"]
+def test_builtin_providers_are_keycloak_oidc_and_auth0():
+    assert sorted(factory.BUILTIN_PROVIDERS) == ["auth0", "keycloak", "oidc"]
     assert factory.DEFAULT_AUTH_PROVIDER == "keycloak"
 
 

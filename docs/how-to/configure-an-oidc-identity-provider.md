@@ -167,6 +167,11 @@ tenant, so every user works in the default tenant.
 
 ### Auth0
 
+For Auth0 with Organizations as tenants and the designer's tenant
+administration pages, use the dedicated `auth0` provider instead: see
+[Sign in with Auth0](use-auth0.md). The `oidc` setup below signs users in
+without any admin features.
+
 Register an API in Auth0 and request it with the `audience` parameter;
 without it, Auth0 issues an opaque access token. The issuer ends with a slash.
 

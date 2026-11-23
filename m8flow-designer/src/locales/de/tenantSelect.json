@@ -22,5 +22,11 @@
     "description": "Wählen Sie die Organisation aus, in der Sie arbeiten möchten.",
     "tenantLabel": "Mandant",
     "placeholder": "Organisation auswählen"
+  },
+  "signIn": {
+    "title": "Anmelden",
+    "description": "Melden Sie sich bei Ihrer Organisation oder als Plattformadministrator an.",
+    "signIn": "Anmelden",
+    "platformAdmin": "Als Plattformadministrator anmelden"
   }
 }

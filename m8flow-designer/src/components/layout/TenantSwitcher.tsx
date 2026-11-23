@@ -22,10 +22,14 @@ export type TenantSwitcherProps = {
  *
  * The switch reuses the same backend finalization hop the "Select a tenant"
  * gate uses (`finalizeTenantLogin` -> GET /v1.0/login?...&tenant=X&
- * tenant_finalization=1): the backend records the active org, refresh-remints a
- * Keycloak token carrying the target tenant's claims, updates the
- * m8flow_selected_tenant cookie, and redirects back here -- so the page reloads
- * itself with the new tenant, no manual reload and no iframe. (The former
+ * tenant_finalization=1). The backend makes the session carry the target
+ * tenant according to the provider's switch mode -- Keycloak (`remint`)
+ * records the active org and refresh-remints the token; Auth0 (`reauthorize`)
+ * redirects through the IdP's authorize endpoint for that organization and
+ * back (silent with a live IdP session); `cookie_only` changes only the
+ * cookie -- then sets m8flow_selected_tenant and redirects back here. The page
+ * reloads itself with the new tenant; the designer never assumes the token
+ * changes in place, so no manual reload and no iframe. (The former
  * prompt=none hidden-iframe mechanism was retired: Keycloak 26 cannot silently
  * re-mint an org-scoped token -- active-tenant deep-module map, ticket 08/10/11.)
  */

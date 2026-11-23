@@ -58,7 +58,7 @@ every value in the following table:
 | `M8FLOW_KEYCLOAK_MASTER_REALM` | `master` | Realm where platform administrators sign in |
 | `M8FLOW_KEYCLOAK_DEFAULT_ORGANIZATION_ALIAS` | The shared realm name | Organization that the Keycloak bootstrap creates in the shared realm |
 | `M8FLOW_APP_PUBLIC_BASE_URL` | Unset | Public app URL, when the app and Keycloak use different hosts |
-| `M8FLOW_AUTH_PROVIDER` | `keycloak` | Which auth provider the backend loads. See [the auth provider guide](../auth-provider/README.md). |
+| `M8FLOW_AUTH_PROVIDER` | `keycloak` | Which auth provider the backend loads: `keycloak`, `oidc` (see [Configure an OpenID Connect identity provider](../how-to/configure-an-oidc-identity-provider.md)), or `auth0` (see [Sign in with Auth0](../how-to/use-auth0.md)). See [the auth provider guide](../auth-provider/README.md). |
 
 ## Invitations and email
 

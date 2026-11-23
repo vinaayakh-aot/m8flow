@@ -1,12 +1,17 @@
 /**
- * Login for m8flow-designer piggybacks on the same backend-mediated Keycloak
- * flow m8flow-frontend uses (see UserService.ts there): the browser is sent to
- * the host backend's `/v1.0/login` route, which redirects to Keycloak's hosted
- * login page (the "Keycloak login page" referred to here — it is served by
- * Keycloak/the backend, not by any frontend React component). Keycloak then
- * redirects to the backend's `/v1.0/login_return`, which exchanges the code
- * for tokens and sets non-httpOnly `access_token` / `id_token` cookies on
- * this shared `localhost` host before finally redirecting back here.
+ * Login for m8flow-designer is backend-mediated: the browser is sent to the
+ * host backend's `/v1.0/login` route, which redirects to the identity
+ * provider's hosted login page (Keycloak, Auth0, or another OIDC IdP — never a
+ * frontend React component). The IdP then redirects to the backend's
+ * `/v1.0/login_return`, which exchanges the code for tokens and sets
+ * non-httpOnly `access_token` / `id_token` cookies on this shared host before
+ * finally redirecting back here.
+ *
+ * Session facts that depend on the IdP's token shape (platform session, the
+ * token's active tenant, username) come from the backend's provider-neutral
+ * `GET /v1.0/m8flow/session` once it has been fetched (`cacheSessionView`).
+ * The Keycloak-shaped JWT heuristics below remain for Keycloak tokens and as a
+ * fallback before that view is available.
  *
  * See m8flow_backend/routes/login_controller.py for the backend side.
  */
@@ -52,6 +57,104 @@ export function isLoggedIn(): boolean {
   return !tokenIsExpired(decodeJwtPayload(token));
 }
 
+/** Provider-neutral session view (`GET /v1.0/m8flow/session`). */
+export type SessionView = {
+  subject: string | null;
+  username: string | null;
+  email: string | null;
+  trust_domain: string | null;
+  is_platform_session: boolean;
+  selected_tenant: string | null;
+  token_active_tenant: { id: string | null; alias: string | null; name: string | null } | null;
+  switch_mode: string | null;
+  capabilities: Record<string, boolean>;
+};
+
+/** Public pre-login auth configuration (`GET /v1.0/m8flow/auth-config`). */
+export type AuthConfig = {
+  provider: string;
+  platform_login: boolean;
+};
+
+const SESSION_VIEW_STORAGE_KEY = 'm8flow_session_view';
+const AUTH_CONFIG_STORAGE_KEY = 'm8flow_auth_config';
+
+/** A short, non-secret fingerprint tying a cached session view to one access token. */
+function tokenFingerprint(token: string): string {
+  return token.slice(-24);
+}
+
+/** Remember the session view for the current access token (sessionStorage). */
+export function cacheSessionView(view: SessionView): void {
+  const token = getAccessToken();
+  if (!token) {
+    return;
+  }
+  try {
+    sessionStorage.setItem(
+      SESSION_VIEW_STORAGE_KEY,
+      JSON.stringify({ token: tokenFingerprint(token), view }),
+    );
+  } catch {
+    // sessionStorage unavailable: callers fall back to the JWT heuristics.
+  }
+}
+
+/** The cached session view, only if it belongs to the current access token. */
+export function getCachedSessionView(): SessionView | null {
+  const token = getAccessToken();
+  if (!token) {
+    return null;
+  }
+  try {
+    const raw = sessionStorage.getItem(SESSION_VIEW_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as { token?: unknown; view?: unknown };
+    if (parsed.token !== tokenFingerprint(token) || !parsed.view || typeof parsed.view !== 'object') {
+      return null;
+    }
+    return parsed.view as SessionView;
+  } catch {
+    return null;
+  }
+}
+
+export function cacheAuthConfig(config: AuthConfig): void {
+  try {
+    localStorage.setItem(AUTH_CONFIG_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // localStorage unavailable: the logged-out page keeps its default redirect.
+  }
+}
+
+/** Last-known auth configuration (kept across logout so the logged-out page can use it). */
+export function getCachedAuthConfig(): AuthConfig | null {
+  try {
+    const raw = localStorage.getItem(AUTH_CONFIG_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed.provider !== 'string') {
+      return null;
+    }
+    return { provider: parsed.provider, platform_login: parsed.platform_login === true };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the logged-out page should offer a designer-owned "Platform admin
+ * sign in" entry. Keycloak's own login theme renders that link, so it is only
+ * offered for other providers that report a platform issuer.
+ */
+export function offersDesignerPlatformLogin(config: AuthConfig | null = getCachedAuthConfig()): boolean {
+  return Boolean(config && config.provider !== 'keycloak' && config.platform_login);
+}
+
 export function getCurrentUser(): { username: string | null; email: string | null } | null {
   const token = readCookie('id_token') ?? getAccessToken();
   if (!token) {
@@ -61,9 +164,13 @@ export function getCurrentUser(): { username: string | null; email: string | nul
   if (!decoded) {
     return null;
   }
+  const view = getCachedSessionView();
   return {
-    username: typeof decoded.preferred_username === 'string' ? decoded.preferred_username : null,
-    email: typeof decoded.email === 'string' ? decoded.email : null,
+    username:
+      typeof decoded.preferred_username === 'string'
+        ? decoded.preferred_username
+        : view?.username ?? null,
+    email: typeof decoded.email === 'string' ? decoded.email : view?.email ?? null,
   };
 }
 
@@ -103,19 +210,47 @@ function tokenIndicatesSuperAdmin(decoded: Record<string, unknown>): boolean {
   return false;
 }
 
+/** Keycloak access tokens always carry `realm_access`; other IdPs' don't. */
+function tokenHasKeycloakRoleClaims(decoded: Record<string, unknown> | null): boolean {
+  return Boolean(decoded && decoded.realm_access && typeof decoded.realm_access === 'object');
+}
+
 /**
- * Mirrors m8flow-frontend UserService.isSuperAdmin() — client-side JWT
- * heuristic only (ticket 02). Prefer access_token (Keycloak puts M8Flow
- * roles in a top-level `roles` claim there), fall back to id_token.
+ * Client-side super-admin hint (ticket 02); backend RBAC stays the final
+ * enforcement. Keycloak tokens: the JWT heuristic, exactly as before (prefer
+ * access_token, where Keycloak puts M8Flow roles in a top-level `roles`
+ * claim, fall back to id_token). Other IdPs (no Keycloak role claims): the
+ * backend's session view, whose `is_platform_session` is the only place
+ * `super-admin` is honoured (platform issuer only).
  */
 export function isSuperAdmin(): boolean {
-  for (const token of [getAccessToken(), readCookie('id_token')]) {
-    const decoded = token ? decodeJwtPayload(token) : null;
+  const accessToken = getAccessToken();
+  const decodedAccess = accessToken ? decodeJwtPayload(accessToken) : null;
+  for (const decoded of [decodedAccess, decodeIdToken()]) {
     if (decoded && tokenIndicatesSuperAdmin(decoded)) {
       return true;
     }
   }
+  if (decodedAccess && !tokenHasKeycloakRoleClaims(decodedAccess)) {
+    return getCachedSessionView()?.is_platform_session === true;
+  }
   return false;
+}
+
+/**
+ * True when `isSuperAdmin()` can only be answered by the session view and it
+ * has not been fetched for the current token yet. Always false for Keycloak
+ * tokens, whose JWT heuristic stays authoritative.
+ */
+export function needsSessionViewForSuperAdmin(): boolean {
+  const accessToken = getAccessToken();
+  const decoded = accessToken ? decodeJwtPayload(accessToken) : null;
+  return Boolean(decoded && !tokenHasKeycloakRoleClaims(decoded) && getCachedSessionView() === null);
+}
+
+function decodeIdToken(): Record<string, unknown> | null {
+  const token = readCookie('id_token');
+  return token ? decodeJwtPayload(token) : null;
 }
 
 export const MASTER_REALM_IDENTIFIER = 'master';
@@ -184,9 +319,13 @@ export function getAuthenticationIdentifier(): string | null {
   return value && value.trim() ? value.trim() : null;
 }
 
-/** Master-realm session or super-admin: skip the shared-realm cookie gate. */
+/** Platform (master-realm / platform-issuer) session or super-admin: skip the shared-realm cookie gate. */
 export function skipsTenantCookieGate(): boolean {
-  return isSuperAdmin() || getAuthenticationIdentifier() === MASTER_REALM_IDENTIFIER;
+  return (
+    isSuperAdmin() ||
+    getAuthenticationIdentifier() === MASTER_REALM_IDENTIFIER ||
+    getCachedSessionView()?.is_platform_session === true
+  );
 }
 
 function membershipsFromPayload(decoded: Record<string, unknown>): OrganizationMembership[] {
@@ -236,8 +375,10 @@ function membershipsFromPayload(decoded: Record<string, unknown>): OrganizationM
 }
 
 /**
- * Shared-realm organizations from the current JWT. Names may be missing;
- * load display names from GET /v1.0/m8flow/organization-memberships when needed.
+ * Organizations the current token names: Keycloak's `organization` claim, or
+ * else the session view's `token_active_tenant` (any provider). Names may be
+ * missing; load the full list and display names from
+ * GET /v1.0/m8flow/organization-memberships when needed.
  */
 export function getOrganizationMemberships(): OrganizationMembership[] {
   for (const token of [readCookie('id_token'), getAccessToken()]) {
@@ -249,6 +390,11 @@ export function getOrganizationMemberships(): OrganizationMembership[] {
     if (memberships.length > 0) {
       return memberships;
     }
+  }
+  const active = getCachedSessionView()?.token_active_tenant;
+  const alias = active?.alias?.trim() || active?.id?.trim();
+  if (alias) {
+    return [{ alias, id: active?.id?.trim() || null, name: active?.name?.trim() || null }];
   }
   return [];
 }
@@ -312,7 +458,7 @@ export function getLastAuthRealm(): string | null {
 
 export function login(options?: {
   authenticationIdentifier?: string;
-  /** Force Keycloak to show the credential form (no silent SSO). */
+  /** Force the IdP to show the credential form (no silent SSO). */
   promptLogin?: boolean;
   tenant?: string;
   tenantFinalization?: boolean;
@@ -343,7 +489,10 @@ export function login(options?: {
   window.location.href = `${BACKEND_BASE_URL}/v1.0/login?${params.toString()}`;
 }
 
-/** Master-realm platform admin login (Keycloak `super-admin` role). Lands on the tenant registry. */
+/**
+ * Platform admin login: Keycloak's master realm, or the provider's platform
+ * issuer (key `master` by default). Lands on the tenant registry.
+ */
 export function loginAsPlatformAdmin(options?: {
   promptLogin?: boolean;
   redirectUrl?: string;
@@ -356,7 +505,13 @@ export function loginAsPlatformAdmin(options?: {
   });
 }
 
-/** Backend hop that sets `m8flow_selected_tenant` for one shared-realm organization. */
+/**
+ * Backend hop that sets `m8flow_selected_tenant` for one organization. Works
+ * for every switch mode: for `remint` the backend re-mints the token in place;
+ * for `reauthorize` it redirects to the IdP (silently, with a live IdP
+ * session) and back to `redirect_url`; for `cookie_only` only the cookie
+ * changes. The designer just navigates and lets the page reload.
+ */
 export function finalizeTenantLogin(organization: OrganizationMembership): void {
   login({
     authenticationIdentifier: getAuthenticationIdentifier() || undefined,
@@ -367,8 +522,8 @@ export function finalizeTenantLogin(organization: OrganizationMembership): void 
 }
 
 /**
- * After logout / cold visit: resume the same realm as the last session when
- * known (so platform admins return to master), and always force the Keycloak
+ * After logout / cold visit: resume the same issuer as the last session when
+ * known (so platform admins return to master), and always force the IdP's
  * credential form so a leftover SSO cookie cannot skip the password prompt.
  */
 export function resumeLoginAfterLogout(): void {

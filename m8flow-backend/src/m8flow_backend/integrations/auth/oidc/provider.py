@@ -116,6 +116,10 @@ class OidcProvider(OidcAuthProvider):
     def known_issuers(self) -> tuple[IssuerRef, ...]:
         return tuple(IssuerRef(value=config.key) for config in self._settings.issuers)
 
+    def platform_issuer(self) -> IssuerRef | None:
+        config = next((c for c in self._settings.issuers if c.trust_domain is TrustDomain.PLATFORM), None)
+        return None if config is None else IssuerRef(value=config.key)
+
     def default_tenant_ref(self) -> TenantRef:
         return self._settings.default_tenant
 

@@ -225,7 +225,7 @@ The provider declares `switch_mode`; `AuthService.switch_tenant` runs the flow.
 |---|---|---|---|
 | `REMINT` | Keycloak Organizations | `set_active_tenant` writes server-side state (Keycloak: the `m8flow_active_tenant` user attribute), then `refresh` re-mints a token carrying the new tenant. Any provider error degrades to "cookie switched, token catches up later". | Wired |
 | `COOKIE_ONLY` | Tokens that are not tenant-bound | Only the cookie changes. | Wired |
-| `REAUTHORIZE` | Auth0 Organizations | A new authorize request with `organization=...`, silent if the IdP session is alive. | Declared; raises `CapabilityNotSupported` until the host handles the redirect |
+| `REAUTHORIZE` | Auth0 Organizations (`auth0` provider) | Tenant finalization sets the cookie, then redirects to `provider.build_tenant_login_url(...)`: a new authorize request with `organization=...`, silent if the IdP session is alive. Skipped when the token is already for that tenant. | Wired in tenant finalization; `AuthService.switch_tenant` still raises `CapabilityNotSupported` for it |
 | `REAUTHENTICATE` | Keycloak realm-per-tenant | Log in at the target tenant's own issuer. | Declared; raises `CapabilityNotSupported` until the host handles the redirect |
 
 ## Logout

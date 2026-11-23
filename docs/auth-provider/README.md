@@ -3,7 +3,8 @@
 m8flow does not authenticate users itself. It delegates sign-in to an external
 OpenID Connect identity provider (IdP) and talks to it only through one
 pluggable seam, the **auth provider**. Keycloak is the default provider; the built-in `oidc` provider connects other
-OpenID Connect identity providers by configuration.
+OpenID Connect identity providers by configuration, and the built-in `auth0` provider uses Auth0 Organizations as
+tenants, with tenant administration.
 
 This folder explains how that seam works and how to extend it.
 
@@ -13,6 +14,8 @@ This folder explains how that seam works and how to extend it.
 | [Identity provider prerequisites](./prerequisites.md) | know what an IdP must provide, and how Keycloak must be configured |
 | [JWT token shape](./jwt-token-shape.md) | see exactly which token claims m8flow reads, with examples |
 | [Configure an OpenID Connect identity provider](../how-to/configure-an-oidc-identity-provider.md) | connect Okta, Auth0, Microsoft Entra ID, or another OIDC server with the built-in `oidc` provider, without writing code |
+| [Integrate your own identity provider](../how-to/integrate-your-own-identity-provider.md) | add IdP-specific logic, such as parsing tenants out of a claim, with a small provider in your own package |
+| [Sign in with Auth0](../how-to/use-auth0.md) | use Auth0 Organizations as tenants, with the designer's tenant administration pages |
 | [Write an auth provider](./writing-a-provider.md) | implement your own provider, using multi-tenant Keycloak as the worked example |
 
 ## In one paragraph

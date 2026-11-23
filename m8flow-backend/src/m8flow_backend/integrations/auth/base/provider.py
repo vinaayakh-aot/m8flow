@@ -144,6 +144,25 @@ class AuthProvider(ABC):
         provider origin) without a token in hand."""
         raise NotImplementedError
 
+    def platform_issuer(self) -> IssuerRef | None:
+        """The issuer platform administrators sign in through, when the
+        designer must offer that sign-in itself (the IdP's login page has no
+        link to it). Concrete default: ``None``."""
+        return None
+
+    def build_tenant_login_url(
+        self,
+        *,
+        redirect_uri: str,
+        state: str,
+        issuer: IssuerRef,
+        tenant_ref: TenantRef,
+    ) -> str:
+        """An authorize URL whose token is issued for ``tenant_ref``; used by
+        ``SwitchMode.REAUTHORIZE`` providers (Auth0 Organizations). Concrete
+        default: not supported, so the host keeps a cookie-only switch."""
+        raise CapabilityNotSupported("build_tenant_login_url")
+
     def known_issuers(self) -> tuple[IssuerRef, ...]:
         """Issuers a client-held identifier (e.g. the ``authentication_identifier``
         cookie) may name; anything else is refused instead of echoed back.

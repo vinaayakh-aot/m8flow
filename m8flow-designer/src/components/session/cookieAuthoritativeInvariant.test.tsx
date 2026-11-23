@@ -29,6 +29,7 @@ const mockGetSelectedTenantId = vi.fn<() => string | null>(() => null);
 
 vi.mock('@/lib/auth', () => ({
   isSuperAdmin: () => mockIsSuperAdmin(),
+  needsSessionViewForSuperAdmin: () => false,
   getSelectedTenantId: () => mockGetSelectedTenantId(),
   getActiveTenantDisplayLabel: () => null,
 }));

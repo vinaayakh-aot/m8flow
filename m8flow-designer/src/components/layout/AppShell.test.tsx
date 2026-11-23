@@ -36,6 +36,7 @@ const mockCheckPermissions = vi.fn().mockResolvedValue({
 vi.mock('@/lib/auth', () => ({
   getCurrentUser: () => mockGetCurrentUser(),
   isSuperAdmin: () => mockIsSuperAdmin(),
+  needsSessionViewForSuperAdmin: () => false,
   logout: () => mockLogout(),
   getActiveTenantDisplayLabel: (extra?: unknown) => mockGetActiveTenantDisplayLabel(extra),
   getSelectedTenantId: () => mockGetSelectedTenantId(),

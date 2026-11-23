@@ -47,3 +47,17 @@ def normalize_tenant_role_names(role_names: Iterable[str | None] | None) -> tupl
         seen.add(normalized)
         normalized_role_names.append(normalized)
     return tuple(sorted(normalized_role_names))
+
+
+#: The default groups every tenant gets, and the neutral role each grants.
+#: The cross-IdP contract: Keycloak organization groups and Auth0 tenant roles
+#: use these names, so a tenant keeps its groups when the provider changes.
+DEFAULT_GROUP_FOR_TENANT_ROLE = {
+    "tenant-admin": "Administrators",
+    "editor": "Designers",
+    "integrator": "Support",
+    "reviewer": "Approvers",
+    "submitter": "Submitters",
+    "viewer": "Viewers",
+}
+DEFAULT_TENANT_ROLE_FOR_GROUP = {group: role for role, group in DEFAULT_GROUP_FOR_TENANT_ROLE.items()}

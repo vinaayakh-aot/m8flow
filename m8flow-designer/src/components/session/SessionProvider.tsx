@@ -5,8 +5,10 @@ import {
   getActiveTenantDisplayLabel,
   getSelectedTenantId,
   isSuperAdmin,
+  needsSessionViewForSuperAdmin,
   type OrganizationMembership,
 } from '@/lib/auth';
+import { fetchSessionView } from '@/lib/authSession';
 import { persistTenantId, readPersistedTenantId } from '@/lib/selectedTenant';
 import { SessionContext, type SessionContextValue } from './SessionContext';
 import { buildPermissionCheckRequest, hasPermission } from './permissionCheckTargets';
@@ -74,7 +76,25 @@ const NO_OPERATION_PERMISSIONS = {
  * AppShell and every routed page can read the hooks.
  */
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const superAdmin = isSuperAdmin();
+  const [superAdmin, setSuperAdmin] = useState(() => isSuperAdmin());
+
+  // Non-Keycloak tokens carry no role claims the designer can read, so the
+  // platform-session answer comes from the backend's session view. Keycloak
+  // tokens never take this path (their JWT heuristic is unchanged).
+  useEffect(() => {
+    if (!needsSessionViewForSuperAdmin()) {
+      return;
+    }
+    let cancelled = false;
+    void fetchSessionView().then(() => {
+      if (!cancelled) {
+        setSuperAdmin(isSuperAdmin());
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [selectedTenantId, setSelectedTenantIdState] = useState<string | null>(
     () => readPersistedTenantId(),

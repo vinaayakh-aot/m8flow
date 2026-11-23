@@ -19,6 +19,42 @@ paths:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
 
+  /auth-config:
+    get:
+      summary: Describe the sign-in setup (unauthenticated)
+      description: >-
+        Returns the active auth provider's name and whether a platform-admin
+        sign-in is configured, so the designer can offer a platform-admin
+        sign-in entry when the identity provider's login page has none.
+      operationId: m8flow_backend.routes.session_controller.get_auth_config
+      tags:
+        - Session
+      security: []
+      responses:
+        "200":
+          description: Sign-in setup
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - provider
+                  - platform_login
+                  - switch_mode
+                properties:
+                  provider:
+                    type: string
+                    description: The value of M8FLOW_AUTH_PROVIDER, for example keycloak, oidc or auth0.
+                  platform_login:
+                    type: boolean
+                    description: True when the provider has a platform-admin issuer the designer can sign in through.
+                  platform_issuer:
+                    type: string
+                    nullable: true
+                    description: The authentication_identifier to send for a platform-admin sign-in.
+                  switch_mode:
+                    type: string
+
   /tenant-login-url:
     get:
       summary: Get Keycloak login URL for a tenant selection (unauthenticated)

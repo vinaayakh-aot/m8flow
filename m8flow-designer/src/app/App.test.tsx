@@ -11,6 +11,7 @@ vi.mock('@/lib/auth', () => ({
   shouldShowTenantSelectionGate: (pathname: string) => mockShouldShowTenantSelectionGate(pathname),
   getCurrentUser: () => ({ username: 'editor', email: null }),
   isSuperAdmin: () => false,
+  needsSessionViewForSuperAdmin: () => false,
   logout: () => undefined,
 }));
 

@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import TenantSelectPage from './TenantSelectPage';
 
@@ -12,6 +12,9 @@ const mockClearSelectedTenantCookie = vi.fn();
 const mockFinalizeTenantLogin = vi.fn();
 const mockFetchOrganizationMemberships = vi.fn();
 const mockGetCurrentUser = vi.fn();
+const mockOffersDesignerPlatformLogin = vi.fn(() => false);
+const mockFetchSessionView = vi.fn();
+const mockFetchAuthConfig = vi.fn();
 
 vi.mock('@/lib/auth', () => ({
   isLoggedIn: () => mockIsLoggedIn(),
@@ -22,7 +25,13 @@ vi.mock('@/lib/auth', () => ({
   logout: () => mockLogout(),
   clearSelectedTenantCookie: () => mockClearSelectedTenantCookie(),
   finalizeTenantLogin: (...args: unknown[]) => mockFinalizeTenantLogin(...args),
+  offersDesignerPlatformLogin: () => mockOffersDesignerPlatformLogin(),
   GLOBAL_ADMIN_LANDING_PATH: '/tenants',
+}));
+
+vi.mock('@/lib/authSession', () => ({
+  fetchSessionView: () => mockFetchSessionView(),
+  fetchAuthConfig: () => mockFetchAuthConfig(),
 }));
 
 vi.mock('@/lib/api', () => ({
@@ -30,25 +39,45 @@ vi.mock('@/lib/api', () => ({
 }));
 
 describe('TenantSelectPage', () => {
+  beforeEach(() => {
+    mockFetchAuthConfig.mockResolvedValue(null);
+  });
+
   afterEach(() => {
     vi.clearAllMocks();
     mockGetOrganizationMemberships.mockReturnValue([]);
     mockFetchOrganizationMemberships.mockResolvedValue([]);
     mockGetCurrentUser.mockReturnValue(null);
+    mockOffersDesignerPlatformLogin.mockReturnValue(false);
+    mockFetchSessionView.mockResolvedValue(null);
+    mockFetchAuthConfig.mockResolvedValue(null);
   });
 
-  it('auto-redirects straight to the shared-realm Keycloak sign-in when logged out', () => {
+  it('auto-redirects straight to the shared-realm Keycloak sign-in when logged out', async () => {
     mockIsLoggedIn.mockReturnValue(false);
     mockGetOrganizationMemberships.mockReturnValue([]);
 
     render(<TenantSelectPage />);
 
     expect(screen.getByTestId('sign-in-redirecting')).toBeInTheDocument();
+    await waitFor(() => expect(mockLogin).toHaveBeenCalledTimes(1));
+    expect(mockFetchAuthConfig).toHaveBeenCalledTimes(1);
     expect(mockClearSelectedTenantCookie).toHaveBeenCalled();
-    expect(mockLogin).toHaveBeenCalledTimes(1);
     expect(mockLogin).toHaveBeenCalledWith({ redirectUrl: `${window.location.origin}/` });
     expect(mockLoginAsPlatformAdmin).not.toHaveBeenCalled();
     expect(mockFinalizeTenantLogin).not.toHaveBeenCalled();
+  });
+
+  it('offers the platform-admin sign-in on a first visit when auth-config reports a platform issuer', async () => {
+    mockIsLoggedIn.mockReturnValue(false);
+    // No cached config on the first render; the fetched config offers it.
+    mockOffersDesignerPlatformLogin.mockReturnValueOnce(false).mockReturnValue(true);
+    mockFetchAuthConfig.mockResolvedValue({ provider: 'auth0', platform_login: true });
+
+    render(<TenantSelectPage />);
+
+    expect(await screen.findByTestId('platform-admin-sign-in-button')).toBeInTheDocument();
+    expect(mockLogin).not.toHaveBeenCalled();
   });
 
   it('blocks a logged-in user with zero organizations and logs out from Back to login', async () => {
@@ -205,5 +234,41 @@ describe('TenantSelectPage', () => {
       id: 'tenant-other',
       name: 'Other Org',
     });
+  });
+  it('offers a designer-owned platform admin sign in when the provider has no IdP-hosted link', () => {
+    mockIsLoggedIn.mockReturnValue(false);
+    mockOffersDesignerPlatformLogin.mockReturnValue(true);
+
+    render(<TenantSelectPage />);
+
+    expect(mockLogin).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('platform-admin-sign-in-button'));
+    expect(mockClearSelectedTenantCookie).toHaveBeenCalled();
+    expect(mockLoginAsPlatformAdmin).toHaveBeenCalledWith({ promptLogin: true });
+
+    fireEvent.click(screen.getByTestId('sign-in-button'));
+    expect(mockLogin).toHaveBeenCalledWith({ redirectUrl: `${window.location.origin}/` });
+  });
+
+  it('sends a platform session to the tenant registry instead of finalizing a tenant', async () => {
+    mockIsLoggedIn.mockReturnValue(true);
+    mockFetchOrganizationMemberships.mockResolvedValue([{ alias: 'acme', id: 'tenant-acme', name: 'Acme' }]);
+    mockFetchSessionView.mockResolvedValue({ is_platform_session: true });
+    const assign = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, assign, origin: originalLocation.origin },
+    });
+
+    try {
+      render(<TenantSelectPage />);
+      await waitFor(() => {
+        expect(assign).toHaveBeenCalledWith(`${originalLocation.origin}/tenants`);
+      });
+      expect(mockFinalizeTenantLogin).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+    }
   });
 });

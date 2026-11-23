@@ -51,3 +51,19 @@ def get_current_session() -> tuple[dict, int]:
         ) from exc
     selected = (request.cookies.get(SELECTED_TENANT_COOKIE_NAME) or "").strip() or None
     return dict(AuthService(provider).session_view(claims, selected_tenant=selected)), 200
+
+
+def get_auth_config() -> tuple[dict, int]:
+    """``GET /v1.0/m8flow/auth-config`` (public): which provider is active and
+    whether the designer should offer its own platform-admin sign-in."""
+    from m8flow_backend.integrations.auth.core import AuthService
+    from m8flow_backend.integrations.auth.settings import AuthSettings
+
+    provider = get_auth_provider()
+    platform = provider.platform_issuer()
+    return {
+        "provider": AuthSettings.from_env().provider,
+        "platform_login": platform is not None,
+        "platform_issuer": None if platform is None else platform.value,
+        "switch_mode": AuthService(provider).switch_mode.value,
+    }, 200

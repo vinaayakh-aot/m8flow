@@ -44,6 +44,8 @@ Steps for one task, for readers who already know the basics.
 - [Develop and test m8flow](how-to/develop-and-test.md)
 - [Manage tenants and members](how-to/manage-tenants-and-members.md)
 - [Configure an OpenID Connect identity provider](how-to/configure-an-oidc-identity-provider.md)
+- [Integrate your own identity provider with a custom auth provider](how-to/integrate-your-own-identity-provider.md)
+- [Sign in with Auth0](how-to/use-auth0.md)
 - [Call an external service from a process](how-to/call-external-services.md)
 - [Trigger processes from external systems](how-to/trigger-processes-with-api-keys.md)
 - [Set up the MCP server and the MCP Tools page](how-to/set-up-mcp-tools.md)

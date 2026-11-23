@@ -1,0 +1,187 @@
+# Sign in with Auth0
+
+Use Auth0 as m8flow's identity provider (IdP), with Auth0 Organizations as
+m8flow tenants. m8flow selects this setup with `M8FLOW_AUTH_PROVIDER=auth0`.
+
+Unlike the generic `oidc` provider, the `auth0` provider uses the Auth0
+Management API. The designer's tenant members, groups, and invitations pages
+work, tenants can be created from the designer, and users can switch between
+organizations.
+
+## How m8flow maps onto Auth0
+
+| m8flow | Auth0 |
+|---|---|
+| Tenant | Organization. The organization **name** is the tenant slug, the **display name** is the tenant name, and the metadata key `m8flow_tenant_id` holds the m8flow tenant ID. |
+| Group in a tenant, for example `Designers` | Role named `<tenant-slug>/<group>`, for example `acme/Designers`, assigned to the user in that organization. |
+| The roles a group grants | The role's permissions on the m8flow API: `m8flow:tenant-admin`, `m8flow:editor`, `m8flow:integrator`, `m8flow:reviewer`, `m8flow:submitter`, `m8flow:viewer`. |
+| Tenant member | Organization member. |
+| Username | The Auth0 `username` of a database connection with **Requires Username** (otherwise the email). |
+| Platform administrator | A user of a second Auth0 tenant, configured as the platform issuer, with the `m8flow:super-admin` permission. |
+
+Every new tenant gets the default groups `Administrators`, `Designers`,
+`Support`, `Approvers`, `Submitters`, and `Viewers`, with the same roles as
+under Keycloak. See [Roles and permissions](../reference/roles-and-permissions.md).
+
+## Prerequisites
+
+You need the following:
+
+- An Auth0 tenant. Organizations are available on every Auth0 plan.
+- A machine-to-machine application in that tenant, authorized for the
+  **Auth0 Management API**, with the scopes listed in
+  `m8flow-backend/src/m8flow_backend/integrations/auth/auth0/bootstrap.py`.
+  The backend and the bootstrap script use it.
+- The m8flow backend's Python environment, from
+  [Run the backend and designer from source](run-from-source.md) or the
+  backend container.
+
+## Set up the Auth0 tenant
+
+The bootstrap script creates the m8flow API, the web application, the
+database connection, and the post-login Action. You can run it again safely:
+it updates what already exists.
+
+To set up the tenant, follow these steps:
+
+1. From `m8flow-backend`, run the bootstrap script with the machine-to-machine
+   application's credentials:
+
+   ```bash
+   M8FLOW_AUTH0_MGMT_CLIENT_ID=<mgmt-client-id> \
+   M8FLOW_AUTH0_MGMT_CLIENT_SECRET=<mgmt-client-secret> \
+   .venv/bin/python bin/auth0_bootstrap.py \
+       --domain <your-tenant>.auth0.com \
+       --api-identifier https://api.m8flow.example \
+       --backend-url http://localhost:6840 \
+       --designer-url http://localhost:6853
+   ```
+
+   Replace the following:
+
+   - `<mgmt-client-id>` and `<mgmt-client-secret>`: the machine-to-machine
+     application's credentials.
+   - `<your-tenant>.auth0.com`: your Auth0 domain.
+   - The URLs: where the browser reaches the backend and the designer.
+
+2. Copy the variables the script prints into `.env`, and add the
+   machine-to-machine credentials:
+
+   ```bash
+   M8FLOW_AUTH_PROVIDER=auth0
+   M8FLOW_OIDC_ISSUER=https://<your-tenant>.auth0.com/
+   M8FLOW_OIDC_CLIENT_ID=<client-id>
+   M8FLOW_OIDC_CLIENT_SECRET=<client-secret>
+   M8FLOW_OIDC_AUDIENCES=https://api.m8flow.example
+   M8FLOW_AUTH0_MGMT_CLIENT_ID=<mgmt-client-id>
+   M8FLOW_AUTH0_MGMT_CLIENT_SECRET=<mgmt-client-secret>
+   M8FLOW_AUTH_MEMBERSHIP_CACHE_TTL_SECONDS=30
+   ```
+
+3. Restart the backend, the Celery worker, and Celery beat.
+
+## Create tenants and users
+
+Create tenants in the designer, as a platform administrator, from the tenant
+registry. m8flow creates the organization and its default groups.
+
+An Auth0 deployment is its own namespace: its users, tenants, and groups live
+in Auth0 and aren't shared with a Keycloak deployment.
+
+Add users to a tenant on the designer's tenant members page, or in the Auth0
+dashboard. In the dashboard, add the user to the organization, then assign
+roles named `<tenant-slug>/<group>` to them there.
+
+## Add platform administrators
+
+`super-admin` is honoured only from an issuer that m8flow trusts as a
+platform issuer. One Auth0 tenant has a single issuer, so platform
+administrators sign in through a second Auth0 tenant.
+
+To add platform administrators, follow these steps:
+
+1. In the second Auth0 tenant, run the bootstrap script with that tenant's
+   domain and the **same** `--api-identifier`.
+2. Create a role with the `m8flow:super-admin` permission and assign it to
+   each platform administrator.
+3. Add the platform issuer to `.env`:
+
+   ```bash
+   M8FLOW_OIDC_PLATFORM_ISSUER=https://<ops-tenant>.auth0.com/
+   M8FLOW_OIDC_PLATFORM_CLIENT_ID=<ops-client-id>
+   M8FLOW_OIDC_PLATFORM_CLIENT_SECRET=<ops-client-secret>
+   ```
+
+4. Restart the backend.
+
+The designer's sign-in page now shows **Platform admin sign in**.
+
+## How sign-in and tenant switching work
+
+1. A user signs in without an organization. The token names no tenant yet.
+2. The designer lists the user's organizations, read from the Management API.
+3. When the user picks a tenant, the backend sets the `m8flow_selected_tenant`
+   cookie and sends the browser back to Auth0 with `organization=<org_id>`.
+   While the Auth0 session is alive, this second sign-in needs no form.
+4. The new access token is for that organization. It carries the user's
+   groups there (from the post-login Action) and their roles (from
+   `permissions`), so requests need no Management API call.
+
+Switching tenant repeats step 3.
+
+## Check the setup
+
+To check the setup, follow these steps:
+
+1. Sign in to the designer as a non-administrator, for example a member of
+   `Designers`, and pick a tenant.
+2. Open `<backend-url>/v1.0/m8flow/session` in the same browser. Check that
+   `switch_mode` is `reauthorize` and that `token_active_tenant` is the tenant
+   you picked.
+3. Check that the designer's home page and **Tasks** page load. They call
+   `GET /v1.0/onboarding` and `GET /v1.0/tasks`.
+4. Add the user to a second organization, switch to it in the designer, and
+   repeat step 3.
+
+## Variables
+
+The `auth0` provider reads every `M8FLOW_OIDC_*` variable of the
+[`oidc` provider](configure-an-oidc-identity-provider.md#variables), with
+these defaults: claim preset `auth0`, client authentication
+`client_secret_post`, scopes `openid email profile offline_access`, and the
+sign-in parameter `audience=<first M8FLOW_OIDC_AUDIENCES value>`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `M8FLOW_AUTH0_DOMAIN` | the host of `M8FLOW_OIDC_ISSUER` | The Auth0 domain for the Management API. Set it when the issuer is a custom domain. |
+| `M8FLOW_AUTH0_MGMT_CLIENT_ID` | empty | The machine-to-machine application for the Management API. Without it, the provider works from tokens only and has no admin features. |
+| `M8FLOW_AUTH0_MGMT_CLIENT_SECRET` | empty | Its client secret. |
+| `M8FLOW_AUTH0_CONNECTION` | `Username-Password-Authentication` | The database connection that holds m8flow users. |
+| `M8FLOW_AUTH0_API_IDENTIFIER` | the first `M8FLOW_OIDC_AUDIENCES` value | The API that holds the `m8flow:*` permissions. |
+| `M8FLOW_AUTH0_CLAIM_NAMESPACE` | `https://m8flow.io` | The namespace of the claims the post-login Action adds. It must match `NAMESPACE` in the Action. |
+
+## Limitations
+
+- **Passwords stay at the IdP.** Users created by m8flow or by the directory
+  sync get a random password and must reset it.
+- **Management API rate limits.** The tenant switcher, tenant finalization,
+  and admin pages call the Management API. Keep
+  `M8FLOW_AUTH_MEMBERSHIP_CACHE_TTL_SECONDS` set in production.
+- **Tenant slugs are role prefixes.** Changing a tenant's slug also requires
+  renaming its roles. The directory sync does this, but the designer can't
+  change slugs.
+
+## Troubleshoot
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `Token audience does not match the configured client` | The access token was issued for another API, or isn't a JWT. | Check that `M8FLOW_OIDC_AUDIENCES` is the API identifier, and that `M8FLOW_OIDC_AUTHORIZE_PARAMS` (if set) includes `audience=`. |
+| `token_active_tenant` stays `null` after you pick a tenant | Auth0 didn't sign the user in to the organization. | Check that the application's **Organizations** setting allows members ("Both"), and that the user is a member of the organization. |
+| The user has a tenant but no roles | The role has no `m8flow:*` permissions, or the API doesn't add permissions to the token. | Rerun the bootstrap script, then check the role's permissions in the dashboard. |
+| `Invalid m8flow contract claim` | The Action was edited and emits a malformed claim. | Redeploy the Action with the bootstrap script. |
+
+## Related pages
+
+- [Configure an OpenID Connect identity provider](configure-an-oidc-identity-provider.md)
+- [How the auth provider works](../auth-provider/how-it-works.md)
+- [JWT token shape](../auth-provider/jwt-token-shape.md#the-m8flow-claim-contract-v1)

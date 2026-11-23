@@ -22,5 +22,11 @@
     "description": "Choose the organization you want to work in.",
     "tenantLabel": "Tenant",
     "placeholder": "Select an organization"
+  },
+  "signIn": {
+    "title": "Sign in",
+    "description": "Sign in to your organization, or as a platform administrator.",
+    "signIn": "Sign in",
+    "platformAdmin": "Platform admin sign in"
   }
 }

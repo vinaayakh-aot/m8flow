@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  cacheAuthConfig,
+  cacheSessionView,
   getActiveTenantDisplayLabel,
+  getCachedSessionView,
   getOrganizationMemberships,
   getSelectedTenantId,
+  isSuperAdmin,
   login,
   loginAsPlatformAdmin,
+  needsSessionViewForSuperAdmin,
+  offersDesignerPlatformLogin,
+  type SessionView,
   shouldShowTenantSelectionGate,
 } from './auth';
 
@@ -168,5 +175,77 @@ describe('auth tenant gate', () => {
     expect(loc.href).toContain('/v1.0/login?');
     expect(loc.href).toContain('authentication_identifier=master');
     expect(loc.href).toContain(`redirect_url=${encodeURIComponent('http://localhost:6853/tenants')}`);
+  });
+});
+
+describe('provider-neutral session view', () => {
+  afterEach(() => {
+    clearAuthCookies();
+    sessionStorage.clear();
+    localStorage.clear();
+  });
+
+  const platformView: SessionView = {
+    subject: 'auth0|ops',
+    username: 'ops',
+    email: 'ops@example.com',
+    trust_domain: 'platform',
+    is_platform_session: true,
+    selected_tenant: null,
+    token_active_tenant: null,
+    switch_mode: 'reauthorize',
+    capabilities: {},
+  };
+
+  it('keeps the Keycloak JWT heuristic authoritative for Keycloak tokens', () => {
+    setCookie('access_token', encodeJwt({ exp: futureExp, realm_access: { roles: ['offline_access'] } }));
+    cacheSessionView(platformView);
+
+    expect(needsSessionViewForSuperAdmin()).toBe(false);
+    expect(isSuperAdmin()).toBe(false);
+  });
+
+  it('uses the session view for a non-Keycloak platform token', () => {
+    setCookie('access_token', encodeJwt({ exp: futureExp, permissions: ['m8flow:super-admin'] }));
+
+    expect(needsSessionViewForSuperAdmin()).toBe(true);
+    expect(isSuperAdmin()).toBe(false);
+
+    cacheSessionView(platformView);
+
+    expect(needsSessionViewForSuperAdmin()).toBe(false);
+    expect(isSuperAdmin()).toBe(true);
+    expect(shouldShowTenantSelectionGate('/')).toBe(false);
+  });
+
+  it('ignores a session view cached for a different access token', () => {
+    setCookie('access_token', encodeJwt({ exp: futureExp, sub: 'one' }));
+    cacheSessionView(platformView);
+    setCookie('access_token', encodeJwt({ exp: futureExp, sub: 'two' }));
+
+    expect(getCachedSessionView()).toBeNull();
+    expect(isSuperAdmin()).toBe(false);
+  });
+
+  it('falls back to the session view active tenant when the token has no organization claim', () => {
+    setCookie('access_token', encodeJwt({ exp: futureExp, sub: 'auth0|ana' }));
+    cacheSessionView({
+      ...platformView,
+      is_platform_session: false,
+      trust_domain: 'shared',
+      token_active_tenant: { id: 'tenant-acme', alias: 'acme', name: 'Acme' },
+    });
+
+    expect(getOrganizationMemberships()).toEqual([{ alias: 'acme', id: 'tenant-acme', name: 'Acme' }]);
+  });
+
+  it('offers a designer platform sign in only for non-Keycloak providers with a platform issuer', () => {
+    expect(offersDesignerPlatformLogin()).toBe(false);
+    cacheAuthConfig({ provider: 'keycloak', platform_login: true });
+    expect(offersDesignerPlatformLogin()).toBe(false);
+    cacheAuthConfig({ provider: 'auth0', platform_login: false });
+    expect(offersDesignerPlatformLogin()).toBe(false);
+    cacheAuthConfig({ provider: 'auth0', platform_login: true });
+    expect(offersDesignerPlatformLogin()).toBe(true);
   });
 });

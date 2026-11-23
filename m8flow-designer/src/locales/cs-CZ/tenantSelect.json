@@ -22,5 +22,11 @@
     "description": "Vyberte organizaci, ve které chcete pracovat.",
     "tenantLabel": "Tenant",
     "placeholder": "Vyberte organizaci"
+  },
+  "signIn": {
+    "title": "Přihlášení",
+    "description": "Přihlaste se do své organizace nebo jako správce platformy.",
+    "signIn": "Přihlásit se",
+    "platformAdmin": "Přihlásit se jako správce platformy"
   }
 }

@@ -22,5 +22,11 @@
     "description": "Escolha a organização na qual pretende trabalhar.",
     "tenantLabel": "Inquilino",
     "placeholder": "Selecione uma organização"
+  },
+  "signIn": {
+    "title": "Iniciar sessão",
+    "description": "Inicie sessão na sua organização ou como administrador da plataforma.",
+    "signIn": "Iniciar sessão",
+    "platformAdmin": "Iniciar sessão como administrador da plataforma"
   }
 }

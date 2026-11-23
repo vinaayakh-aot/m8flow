@@ -22,5 +22,11 @@
     "description": "Escolha a organização em que você quer trabalhar.",
     "tenantLabel": "Locatário",
     "placeholder": "Selecione uma organização"
+  },
+  "signIn": {
+    "title": "Entrar",
+    "description": "Entre na sua organização ou como administrador da plataforma.",
+    "signIn": "Entrar",
+    "platformAdmin": "Entrar como administrador da plataforma"
   }
 }
