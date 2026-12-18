@@ -34,7 +34,7 @@ from typing import Any
 
 import jsonschema
 
-from m8flow_backend.integrations.auth.base.models import Membership, TenantRef, TrustDomain
+from m8flow_backend.integrations.auth.base.models import Membership, TenantRef, TrustDomain, VerifiedClaims
 
 CONTRACT_CLAIMS_ENV = "M8FLOW_AUTH_CONTRACT_CLAIMS"
 CONTRACT_CLAIM_KEY_ENV = "M8FLOW_AUTH_CONTRACT_CLAIM_KEY"
@@ -141,4 +141,41 @@ def parse_contract_claim(
         memberships_complete=bool(raw.get("tenants_complete", False)),
         active_tenant_ref=active,
         platform_roles=platform_roles,
+    )
+
+
+def apply_contract_claim(
+    claims: VerifiedClaims,
+    payload: Mapping[str, Any],
+    *,
+    trust_domain: TrustDomain,
+    issuer_key: str | None,
+    top_level_roles: list[str],
+) -> VerifiedClaims:
+    """Replace ``claims``' memberships, active tenant and completeness with the
+    contract claim in ``payload``, when it is there. ``top_level_roles`` are the
+    roles that belong to no tenant (realm roles, for example); the provider
+    decides which those are.
+
+    Only the active tenant's roles join the flat ``roles`` list: a contract
+    claim can list every tenant, and group sync applies ``roles`` to the
+    active tenant, so merging all of them would leak tenant A's roles into
+    tenant B. No resolved active tenant means no tenant roles. Platform roles
+    survive only from a platform issuer (``parse_contract_claim``)."""
+    contract = parse_contract_claim(payload, trust_domain=trust_domain, issuer_key=issuer_key)
+    if contract is None:
+        return claims
+    active = contract.active_tenant_ref
+    active_roles = [
+        role
+        for membership in contract.memberships
+        if active is not None and membership.tenant_ref.same_tenant_as(active)
+        for role in membership.roles
+    ]
+    return replace(
+        claims,
+        roles=list(dict.fromkeys([*top_level_roles, *active_roles, *sorted(contract.platform_roles)])),
+        memberships=contract.memberships,
+        memberships_complete=contract.memberships_complete,
+        active_tenant_ref=active,
     )

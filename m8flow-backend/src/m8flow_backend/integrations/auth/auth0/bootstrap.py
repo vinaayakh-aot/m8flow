@@ -16,7 +16,8 @@ It then prints the backend variables. The Management API application it runs
 as (``M8FLOW_AUTH0_MGMT_CLIENT_ID``/``_SECRET``) needs these scopes:
 ``read:resource_servers create:resource_servers update:resource_servers
 read:clients create:clients update:clients read:client_keys
-read:connections create:connections update:connections read:actions
+read:connections create:connections update:connections
+read:connections_options update:connections_options read:actions
 create:actions update:actions read:organizations create:organizations
 update:organizations delete:organizations create:organization_members
 read:organization_members delete:organization_members
@@ -35,6 +36,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 from m8flow_backend.integrations.auth.auth0.management import Auth0ManagementClient
@@ -82,6 +84,9 @@ def ensure_web_app(api: Auth0ManagementClient, *, name: str, backend_url: str, d
         "oidc_conformant": True,
         "organization_usage": "allow",
         "organization_require_behavior": "no_prompt",
+        # Auth0 asks the user to confirm the app on every sign-in when the
+        # callback is a loopback URL; skip that only for local development.
+        "skip_non_verifiable_callback_uri_confirmation_prompt": _is_loopback(backend_url),
         "refresh_token": {"rotation_type": "rotating", "expiration_type": "expiring", "leeway": 0,
                           "token_lifetime": 2592000, "infinite_token_lifetime": False,
                           "idle_token_lifetime": 1296000, "infinite_idle_token_lifetime": False},
@@ -95,17 +100,32 @@ def ensure_web_app(api: Auth0ManagementClient, *, name: str, backend_url: str, d
     return api.patch(f"clients/{api.segment(existing['client_id'])}", settings)
 
 
+def _is_loopback(url: str) -> bool:
+    return (urlparse(url).hostname or "") in {"localhost", "127.0.0.1", "::1"}
+
+
 def ensure_connection(api: Auth0ManagementClient, *, name: str, client_id: str, log) -> dict[str, Any]:
     connections = api.get("connections", params={"name": name}) or []
     existing = next((c for c in connections if c.get("name") == name), None)
     if existing is None:
         log(f"create database connection {name}")
-        return api.post("connections", {"name": name, "strategy": "auth0", "enabled_clients": [client_id],
-                                        "options": {"requires_username": True}})
-    options = {**(existing.get("options") or {}), "requires_username": True}
-    enabled = sorted(set(existing.get("enabled_clients") or []) | {client_id})
-    log(f"update database connection {name}")
-    return api.patch(f"connections/{api.segment(existing['id'])}", {"options": options, "enabled_clients": enabled})
+        connection = api.post("connections", {"name": name, "strategy": "auth0",
+                                              "options": {"requires_username": True}})
+    elif not existing.get("options"):
+        # Auth0 hides options without read:connections_options, and a PATCH
+        # replaces them all, so writing them back would wipe the connection.
+        log(f"WARNING: cannot read the options of {name}; require usernames on it in the dashboard, or grant "
+            "read:connections_options and update:connections_options and rerun")
+        connection = existing
+    elif existing["options"].get("requires_username"):
+        connection = existing
+    else:
+        log(f"update database connection {name}")
+        connection = api.patch(f"connections/{api.segment(existing['id'])}",
+                               {"options": {**existing["options"], "requires_username": True}})
+    # Auth0 no longer accepts ``enabled_clients`` on the connection itself.
+    api.patch(f"connections/{api.segment(connection['id'])}/clients", [{"client_id": client_id, "status": True}])
+    return connection
 
 
 def ensure_action(api: Auth0ManagementClient, *, log) -> dict[str, Any]:

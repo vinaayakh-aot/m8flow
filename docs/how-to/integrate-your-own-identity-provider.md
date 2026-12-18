@@ -82,10 +82,11 @@ To create the package, follow these steps:
    ```
 
    The entry point name (`acme`) is the value you give `M8FLOW_AUTH_PROVIDER`.
-   A plug-in can't replace a built-in name (`keycloak` or `oidc`).
+   A plug-in can't replace a built-in name (`keycloak`, `oidc`, or `auth0`).
 
 3. In `acme_m8flow/provider.py`, subclass `OidcProvider` and override
-   `map_claims`:
+   `extend_claims`, the step that runs after the `oidc` provider maps the
+   standard claims:
 
    ```python
    """Acme's m8flow auth provider: the built-in OIDC provider, plus Acme's
@@ -98,7 +99,7 @@ To create the package, follow these steps:
    from m8flow_backend.integrations.auth.base.models import Membership, TenantRef, VerifiedClaims
    from m8flow_backend.integrations.auth.base.roles import SUPER_ADMIN_ROLE
    from m8flow_backend.integrations.auth.oidc.provider import OidcProvider
-   from m8flow_backend.integrations.auth.oidc.settings import OidcSettings
+   from m8flow_backend.integrations.auth.oidc.settings import IssuerConfig, OidcSettings
    from m8flow_backend.integrations.auth.settings import AuthSettings
 
    # Acme group names -> m8flow tenant roles.
@@ -111,8 +112,9 @@ To create the package, follow these steps:
 
 
    class AcmeProvider(OidcProvider):
-       def map_claims(self, payload: dict[str, Any]) -> VerifiedClaims:
-           claims = super().map_claims(payload)
+       def extend_claims(
+           self, claims: VerifiedClaims, payload: dict[str, Any], config: IssuerConfig
+       ) -> VerifiedClaims:
            roles_by_tenant: dict[str, list[str]] = {}
            for path in payload.get("groups") or []:
                parts = str(path).strip("/").split("/")
@@ -138,8 +140,9 @@ To create the package, follow these steps:
 
 The code does the following:
 
-- `super().map_claims(payload)` keeps everything the `oidc` provider already
-  maps: subject, issuer, username, email, and the issuer's trust domain.
+- `extend_claims` runs after the `oidc` provider's own mapping, so `claims`
+  already has the subject, issuer, username, email, and the issuer's trust
+  domain. `config` is the issuer the token came from.
 - Each `/tenants/<tenant>/<group>` path becomes a membership in `<tenant>` with
   the m8flow role from `ROLE_BY_GROUP`. Role names must be m8flow's tenant roles:
   `tenant-admin`, `editor`, `integrator`, `reviewer`, `submitter`, or `viewer`.
@@ -149,7 +152,7 @@ The code does the following:
   anyway unless the token comes from a platform issuer.
 - `build` reads the same `M8FLOW_OIDC_*` variables as the `oidc` provider.
 
-Keep `map_claims` free of network calls: m8flow calls it on every request.
+Keep `extend_claims` free of network calls: m8flow calls it on every request.
 
 ## Test the provider
 
@@ -162,15 +165,11 @@ To test the provider, follow these steps:
 1. Add `tests/test_acme_provider.py`:
 
    ```python
-   import time
-
    import pytest
-   from cryptography.hazmat.primitives.asymmetric import rsa
 
    from acme_m8flow.provider import build
-   from m8flow_backend.integrations.auth.base.models import IssuerRef
    from m8flow_backend.integrations.auth.settings import AuthSettings
-   from m8flow_backend.integrations.auth.testing.conformance import ALL_CAPABILITIES, AuthProviderConformance
+   from m8flow_backend.integrations.auth.testing.conformance import ALL_CAPABILITIES, OidcIssuerConformance
    from m8flow_backend.integrations.auth.testing.fake_oidc_issuer import FakeOidcIssuer
 
    ISSUER = "https://login.acme.example/"
@@ -182,7 +181,7 @@ To test the provider, follow these steps:
    }
 
 
-   class TestAcmeConformance(AuthProviderConformance):
+   class TestAcmeConformance(OidcIssuerConformance):
        declined_capabilities = frozenset(ALL_CAPABILITIES)
 
        @pytest.fixture(autouse=True)
@@ -191,26 +190,6 @@ To test the provider, follow these steps:
            monkeypatch.setattr("requests.get", self.fake.get)
            monkeypatch.setattr("requests.post", self.fake.post)
            self.provider = build(AuthSettings(provider="acme", raw=ENV))
-
-       def build_provider(self):
-           return self.provider
-
-       def issuer(self):
-           return IssuerRef(value="default")
-
-       def issue_authorization_code(self, *, username):
-           return self.fake.issue_code(username)
-
-       def tampered_access_token(self, *, username):
-           other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-           claims = {"iss": ISSUER, "sub": "x", "aud": self.fake.audience, "exp": int(time.time()) + 60}
-           return self.fake.sign(claims, key=other_key)
-
-       def expired_access_token(self, *, username):
-           return self.fake.access_token(username, exp=int(time.time()) - 600)
-
-       def wrong_issuer_access_token(self, *, username):
-           return self.fake.access_token(username, iss="https://evil.example/")
 
        def access_token_with_multiple_memberships(self, *, username, tenant_refs):
            return self.fake.access_token(username, groups=[f"/tenants/{ref.alias}/staff" for ref in tenant_refs])
@@ -228,8 +207,10 @@ To test the provider, follow these steps:
        assert claims.memberships[0].roles == ["editor", "reviewer"]
    ```
 
-   `declined_capabilities` lists every admin capability, because the `oidc`
-   provider has no admin API.
+   `OidcIssuerConformance` builds the bad-signature, expired, wrong-issuer and
+   IdP-unavailable cases from the fake issuer, so you supply only the provider
+   and where your tokens put tenants. `declined_capabilities` lists every admin
+   capability, because the `oidc` provider has no admin API.
 
 2. From `m8flow-backend`, install your package into the backend's environment:
 
@@ -248,9 +229,10 @@ To test the provider, follow these steps:
        <path-to>/acme-m8flow/tests
    ```
 
-The tests pass, and the suite skips five clauses. Three cover switching
+The tests pass, and the suite skips three clauses. Two cover switching
 tenants by re-issuing tokens, which the cookie-only `oidc` provider doesn't do.
-The other two test optional hooks this example doesn't implement.
+The third tests an optional hook (translating vendor role names) this example
+doesn't implement.
 
 ## Select your provider
 

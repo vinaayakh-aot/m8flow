@@ -427,9 +427,11 @@ def list_user_organization_representations(
 
 
 def list_memberships_for_username(username: str, *, admin_token: str | None = None) -> list[Membership]:
+    """Every organization membership of ``username``; ``[]`` for a user the
+    shared realm doesn't know (the directory contract's rule)."""
     representation = fetch_user_representation(shared_realm_name(), username, admin_token=admin_token)
     if representation is None:
-        raise UserNotFound(username)
+        return []
     user_id = representation.get("id")
     if not isinstance(user_id, str) or not user_id.strip():
         raise ProviderUnavailable("Directory user is missing a subject")

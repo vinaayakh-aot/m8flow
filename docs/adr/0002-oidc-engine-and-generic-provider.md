@@ -23,10 +23,11 @@ assumptions could enter the contract unnoticed.
   Everything vendor-shaped is a hook method: `discovery_url`, `token_url`,
   `authorization_endpoint`, `logout_endpoint`, `internalize_url`,
   `realm_from_issuer`, `issuer_is_allowed`, `audience_is_allowed`,
-  `client_id`, `client_id_for`, `client_auth_params`, `client_auth_headers`,
-  `client_auth_for`, `supported_algorithms`, `leeway_seconds`,
-  `signing_key`, `scopes`, `extra_authorize_params`, and
-  `untrusted_issuer_message`.
+  `client_id`, `client_id_for`, `client_auth_params`, `client_auth_for`,
+  `supported_algorithms`, `leeway_seconds`, `signing_key`, `scopes`,
+  `extra_authorize_params`, `logout_params`, and `untrusted_issuer_message`.
+  Every per-request hook takes the issuer, so a provider with several
+  issuers fills hooks instead of replacing the URL builders.
 - `OidcAuthProvider` implements the session and verification methods of
   `AuthProvider` on top of an `OidcClient`, and leaves `map_claims` to the
   provider.

@@ -9,6 +9,7 @@ from __future__ import annotations
 from types import MappingProxyType
 
 from m8flow_backend.integrations.auth.base.roles import (
+    DEFAULT_GROUP_FOR_TENANT_ROLE,
     VALID_TENANT_ROLE_NAMES,
     normalize_tenant_role_name,
     normalize_tenant_role_names,
@@ -30,16 +31,8 @@ __all__ = [
     "tenant_roles_for_organization_group",
 ]
 
-ORGANIZATION_GROUP_FOR_TENANT_ROLE = MappingProxyType(
-    {
-        "tenant-admin": "Administrators",
-        "editor": "Designers",
-        "integrator": "Support",
-        "reviewer": "Approvers",
-        "submitter": "Submitters",
-        "viewer": "Viewers",
-    }
-)
+# Keycloak organizations use the neutral default group names.
+ORGANIZATION_GROUP_FOR_TENANT_ROLE = MappingProxyType(dict(DEFAULT_GROUP_FOR_TENANT_ROLE))
 
 TENANT_ROLE_FOR_ORGANIZATION_GROUP = MappingProxyType(
     {group: role for role, group in ORGANIZATION_GROUP_FOR_TENANT_ROLE.items()}

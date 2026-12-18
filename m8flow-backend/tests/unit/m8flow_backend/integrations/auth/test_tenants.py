@@ -207,3 +207,16 @@ def test_list_memberships_for_username_empty_when_directory_has_no_orgs(monkeypa
     monkeypatch.setattr("m8flow_backend.integrations.auth.keycloak.admin_client.requests.get", fake_get)
     memberships = KeycloakAuthProvider().list_memberships(username="ada")
     assert memberships == []
+
+
+def test_list_memberships_for_an_unknown_user_is_empty(monkeypatch):
+    """DirectoryAdminConformance's rule: an unknown user has no memberships,
+    the same answer as every other directory, rather than UserNotFound."""
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        if url == USERS_URL:
+            return _FakeResponse([])
+        raise AssertionError(url)
+
+    monkeypatch.setattr("m8flow_backend.integrations.auth.keycloak.admin_client.requests.get", fake_get)
+    assert KeycloakAuthProvider().list_memberships(username="nobody") == []

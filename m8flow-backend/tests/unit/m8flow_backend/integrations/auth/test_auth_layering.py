@@ -2,9 +2,11 @@
 provider registry.
 
 Layers: ``base`` (port, engine, neutral models) <- ``core`` (flows) <-
-adapters (``keycloak``, ``oidc``). ``base`` imports neither ``core`` nor any
-adapter, and adapters never import each other, so a second provider can
-never quietly depend on Keycloak.
+adapters. ``base`` imports neither ``core`` nor any adapter, and an adapter
+imports another adapter only where ``_BUILDS_ON`` says it does, so a new
+provider can never quietly depend on Keycloak. Adapters are discovered (every
+sub-package other than the layers below), so a new one is checked without
+editing this file.
 """
 from __future__ import annotations
 
@@ -34,20 +36,58 @@ def _imports(package: str) -> set[tuple[str, str]]:
     return found
 
 
-@pytest.mark.parametrize(
-    ("package", "forbidden"),
-    [
-        ("base", (f"{_PKG}.core", f"{_PKG}.keycloak", f"{_PKG}.oidc", f"{_PKG}.auth0")),
-        ("core", (f"{_PKG}.keycloak", f"{_PKG}.oidc", f"{_PKG}.auth0")),
-        ("oidc", (f"{_PKG}.keycloak", f"{_PKG}.auth0")),
-        ("keycloak", (f"{_PKG}.oidc", f"{_PKG}.auth0")),
-        # auth0 builds on the generic oidc provider, never on Keycloak.
-        ("auth0", (f"{_PKG}.keycloak",)),
-    ],
-)
-def test_auth_packages_respect_the_layering(package, forbidden):
+#: Sub-packages that are layers, not adapters. ``testing`` holds harnesses
+#: and fakes for tests; no production layer may import it.
+_LAYERS = ("base", "core", "testing")
+
+#: The adapters each adapter may import. auth0 builds on the generic oidc
+#: provider, never on Keycloak.
+_BUILDS_ON = {"auth0": {"oidc"}}
+
+
+def _adapters() -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            path.name
+            for path in _AUTH.iterdir()
+            if path.is_dir() and (path / "__init__.py").exists() and path.name not in _LAYERS
+        )
+    )
+
+
+def _forbidden_for(package: str) -> tuple[str, ...]:
+    if package == "base":
+        names = ("core", "testing", *_adapters())
+    elif package == "core":
+        names = ("testing", *_adapters())
+    else:
+        names = ("testing", *(a for a in _adapters() if a != package and a not in _BUILDS_ON.get(package, set())))
+    return tuple(f"{_PKG}.{name}" for name in names)
+
+
+def test_adapter_discovery_finds_the_builtin_providers():
+    assert set(factory.BUILTIN_PROVIDERS) <= set(_adapters())
+
+
+@pytest.mark.parametrize("package", ["base", "core", *_adapters()])
+def test_auth_packages_respect_the_layering(package):
+    forbidden = _forbidden_for(package)
     violations = sorted(
-        f"{name} imports {module}" for name, module in _imports(package) if module.startswith(forbidden)
+        f"{name} imports {module}"
+        for name, module in _imports(package)
+        if any(module == f or module.startswith(f"{f}.") for f in forbidden)
+    )
+    assert violations == []
+
+
+@pytest.mark.parametrize("host_package", ["m8flow_backend.auth", "m8flow_backend.routes"])
+def test_the_auth_seam_never_imports_host_auth_or_routes(host_package):
+    """Imports point into the seam only: host code calls the seam, never the
+    other way round."""
+    violations = sorted(
+        f"{name} imports {module}"
+        for name, module in _imports(".")
+        if module == host_package or module.startswith(f"{host_package}.")
     )
     assert violations == []
 

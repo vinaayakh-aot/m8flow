@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 import jwt
 import requests
@@ -117,33 +117,14 @@ class GenericOidcClient(OidcClient):
 
     # --- authorization / logout --------------------------------------------
 
-    def build_authorization_url(self, *, realm: str, redirect_uri: str, state: str, prompt: str | None = None) -> str:
-        config = self.config(realm)
-        params: dict[str, str] = {
-            "client_id": config.client_id,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "scope": " ".join(config.scopes),
-            "state": state,
-        }
-        if prompt:
-            params["prompt"] = prompt
-        for key, value in config.authorize_params.items():
-            params.setdefault(key, value)
-        return f"{self.authorization_endpoint(realm)}?{urlencode(params)}"
+    def scopes(self, realm: str) -> tuple[str, ...]:
+        return tuple(self.config(realm).scopes)
 
-    def build_logout_url(self, *, realm: str, redirect_uri: str | None = None, id_token_hint: str | None = None) -> str:
-        """RP-Initiated Logout when the issuer advertises an end-session
-        endpoint; otherwise local-only logout (back to ``redirect_uri``)."""
-        endpoint = self.logout_endpoint(realm)
-        if not endpoint:
-            return redirect_uri or "/"
-        params: dict[str, str] = {"client_id": self.config(realm).client_id}
-        if id_token_hint:
-            params["id_token_hint"] = id_token_hint
-        if redirect_uri:
-            params["post_logout_redirect_uri"] = redirect_uri
-        return f"{endpoint}?{urlencode(params)}"
+    def extra_authorize_params(self, realm: str) -> dict[str, str]:
+        return dict(self.config(realm).authorize_params)
+
+    def logout_params(self, realm: str) -> dict[str, str]:
+        return {"client_id": self.config(realm).client_id}
 
     # --- client authentication ----------------------------------------------
 

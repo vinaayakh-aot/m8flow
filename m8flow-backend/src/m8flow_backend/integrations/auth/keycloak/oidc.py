@@ -38,6 +38,8 @@ class _KeycloakOidcClient(OidcClient):
     construction time, so `configure()`/`reset_keycloak_settings()` between
     tests are picked up correctly."""
 
+    untrusted_issuer_message = "Token issuer is not a configured Keycloak realm"
+
     def discovery_url(self, realm: str) -> str:
         return f"{keycloak_url().rstrip('/')}/realms/{realm}/.well-known/openid-configuration"
 

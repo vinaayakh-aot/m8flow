@@ -10,6 +10,7 @@ This folder explains how that seam works and how to extend it.
 
 | Document | Read it when you want to... |
 |---|---|
+| [Auth provider overview](./overview.md) | get the whole picture on one page: what the provider is, what it exposes, what your IdP needs, and how to connect your own |
 | [How it works](./how-it-works.md) | understand the architecture, the request lifecycle, login, tenant switching and logout |
 | [Identity provider prerequisites](./prerequisites.md) | know what an IdP must provide, and how Keycloak must be configured |
 | [JWT token shape](./jwt-token-shape.md) | see exactly which token claims m8flow reads, with examples |

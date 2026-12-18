@@ -4,6 +4,17 @@ from sqlalchemy import event
 from m8flow_backend.auth.tenant_context import clear_tenant_context
 from m8flow_backend.integrations.auth import reset_auth_provider
 
+# These modules bind ``get_auth_provider`` by name at import time, and some are
+# first imported lazily, on their first request. Import them before any test
+# runs: if the first import happened while a test had monkeypatched
+# ``m8flow_backend.integrations.auth.get_auth_provider``, the module would keep
+# that test's stub provider for the rest of the session.
+import m8flow_backend.routes.keycloak_controller  # noqa: E402,F401
+import m8flow_backend.routes.login_controller  # noqa: E402,F401
+import m8flow_backend.routes.session_controller  # noqa: E402,F401
+import m8flow_backend.services.tenant_invitation_service  # noqa: E402,F401
+import m8flow_backend.services.tenant_role_service  # noqa: E402,F401
+
 
 @pytest.fixture(autouse=True)
 def _unit_testing_env(monkeypatch):

@@ -1,10 +1,9 @@
 """Abstract ``AuthProvider``: session/verify + directory read, plus typed capability accessors.
 
-``ABC`` with ``@abstractmethod`` on every required method (auth-provider-seam
-wayfinder map, ticket 13, per ticket 01's locked decision): a half-built
-concrete provider fails at construction, not at first call. ``is_master_issuer``
-is the one deliberate exception — a concrete default, not abstract; see its
-own docstring.
+``ABC`` with ``@abstractmethod`` on every method every provider needs, so a
+half-built provider fails at construction, not at first call. Members that
+only some providers need (one switch mode's hooks, platform-issuer facts,
+admin capabilities) are concrete with a safe default instead.
 """
 from __future__ import annotations
 
@@ -91,21 +90,35 @@ class AuthProvider(ABC):
 
     @abstractmethod
     def list_memberships(self, *, username: str) -> list[Membership]:
+        """Every tenant membership the directory knows for ``username``:
+        ``[]`` for an unknown user or a provider without a directory. Raise
+        ``ProviderUnavailable`` when the directory can't be reached."""
         raise NotImplementedError
 
-    @abstractmethod
+    def membership_cache_scope(self, issuer: str | None) -> str | None:
+        """The directory a username belongs to, used to isolate the opt-in
+        membership cache: one directory's answer is never served for another
+        directory's user of the same name. ``None`` disables caching for the
+        lookup. Concrete default: the verified token's issuer."""
+        return issuer
+
+    # --- REMINT switch mode only --------------------------------------------
+    # ``AuthService`` calls these only when ``switch_mode`` is ``REMINT``.
+    # Providers with another switch mode leave the defaults alone.
+
     def set_active_tenant(self, *, username: str, tenant_id: str) -> None:
         """Record the user's single active tenant/org so the next minted token
         carries its claims. Paired with ``refresh`` to re-mint seamlessly on a
-        tenant switch (active-tenant deep-module map, ticket 10)."""
-        raise NotImplementedError
+        tenant switch. Required for ``REMINT`` providers; concrete default: not
+        supported (the switch then degrades to cookie-only)."""
+        raise CapabilityNotSupported("set_active_tenant")
 
-    @abstractmethod
     def clear_active_tenant(self, *, username: str) -> None:
         """Clear the active-tenant attribute ``set_active_tenant`` writes, so a
         full logout does not let the next sign-in silently resume the previous
-        session's tenant."""
-        raise NotImplementedError
+        session's tenant. Required for ``REMINT`` providers; concrete default:
+        not supported."""
+        raise CapabilityNotSupported("clear_active_tenant")
 
     # --- Added by the auth-provider-seam map's ticket 06 --------------------
     # (drain the nine thin config readers). Host code needs a default
@@ -170,12 +183,9 @@ class AuthProvider(ABC):
         return (self.default_issuer(),)
 
     def is_master_issuer(self, claims: VerifiedClaims) -> bool:
-        """Whether ``claims`` came from this provider's platform/bootstrap
-        realm, if it has one. Concrete default (not abstract, a deliberate
-        exception to every other method on this class): providers without
-        that concept get the safe answer, never true, with no
-        CapabilityNotSupported ceremony for a plain yes/no question."""
-        return False
+        """Whether ``claims`` came from this provider's platform issuer.
+        Derived from ``trust_domain``; override ``trust_domain``, not this."""
+        return self.trust_domain(claims) is TrustDomain.PLATFORM
 
     # --- authProvider-analysis redesign: topology facts ---------------------
     # Concrete defaults (never abstract), so every existing provider keeps
@@ -190,26 +200,33 @@ class AuthProvider(ABC):
         return SwitchMode.REMINT
 
     def trust_domain(self, claims: VerifiedClaims) -> TrustDomain:
-        """Classify the issuer of ``claims``. Default: ``PLATFORM`` for the
-        master/bootstrap issuer (``is_master_issuer``), else ``SHARED``.
-        Providers with tenant-bound issuers (realm-per-tenant) override."""
-        return TrustDomain.PLATFORM if self.is_master_issuer(claims) else TrustDomain.SHARED
+        """Classify the issuer of ``claims``: ``PLATFORM`` (platform
+        administrators), ``SHARED`` (many tenants) or ``TENANT`` (one tenant).
+        The one trust fact a provider declares; ``is_master_issuer`` derives
+        from it. Default: the value stamped at verification, else ``SHARED``.
+        A provider with a platform issuer overrides this."""
+        return TrustDomain(claims.trust_domain) if claims.trust_domain is not None else TrustDomain.SHARED
+
+    # --- admin capabilities -------------------------------------------------
+    # A provider with a full directory overrides ``directory_admin`` only: the
+    # four narrow accessors default to it. A provider that supports only some
+    # of them overrides those instead.
 
     @property
     def user_admin(self) -> SupportsUserAdmin:
-        raise CapabilityNotSupported("user_admin")
+        return self.directory_admin
 
     @property
     def tenant_admin(self) -> SupportsTenantAdmin:
-        raise CapabilityNotSupported("tenant_admin")
+        return self.directory_admin
 
     @property
     def group_admin(self) -> SupportsGroupAdmin:
-        raise CapabilityNotSupported("group_admin")
+        return self.directory_admin
 
     @property
     def role_admin(self) -> SupportsRoleAdmin:
-        raise CapabilityNotSupported("role_admin")
+        return self.directory_admin
 
     @property
     def directory_admin(self) -> SupportsDirectoryAdmin:

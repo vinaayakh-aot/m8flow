@@ -36,7 +36,7 @@ from m8flow_backend.integrations.auth.base.errors import (
     AuthProviderError,
     CapabilityNotSupported,
 )
-from m8flow_backend.integrations.auth.base.models import IssuerRef, Membership, TrustDomain, VerifiedClaims
+from m8flow_backend.integrations.auth.base.models import IssuerRef, Membership, TenantRef, TrustDomain, VerifiedClaims
 from m8flow_backend.integrations.auth.core.cache import (
     InvalidatingDirectoryAdmin,
     membership_cache,
@@ -192,18 +192,37 @@ class AuthService:
         tenant_id: str,
         refresh_token: str | None,
         issuer: IssuerRef,
+        tenant_alias: str | None = None,
+        token_tenant: TenantRef | None = None,
     ) -> SwitchOutcome:
-        """Make the session's token carry ``tenant_id`` the way this provider's
-        topology allows. Never raises for an IdP-side failure in ``REMINT``
-        mode: the ``m8flow_selected_tenant`` cookie is authoritative, so a
-        failed re-mint degrades to "cookie switched, token claims catch up on
-        the next natural refresh" (``outcome.tokens is None``)."""
+        """Make the session carry ``tenant_id`` the way this provider's
+        topology allows. Never raises for an IdP-side failure: the
+        ``m8flow_selected_tenant`` cookie is authoritative, so every mode that
+        can't complete degrades to a cookie-only switch.
+
+        - ``REMINT``: write the active tenant, then refresh; the outcome holds
+          the new tokens. A failed re-mint leaves ``tokens`` empty and the
+          token's claims catch up on the next natural refresh.
+        - ``COOKIE_ONLY``: nothing to do at the IdP.
+        - ``REAUTHORIZE``: the outcome names the tenant to sign in through,
+          unless ``token_tenant`` (the tenant the current token was issued
+          for) is already that tenant.
+        - ``REAUTHENTICATE``: not wired yet; cookie-only, with a warning.
+        """
         self.invalidate(username)
         mode = self.switch_mode
         if mode is SwitchMode.COOKIE_ONLY:
             return SwitchOutcome(mode=mode)
+        if mode is SwitchMode.REAUTHORIZE:
+            target = TenantRef(id=tenant_id, alias=tenant_alias)
+            if token_tenant is not None and token_tenant.shares_identifier_with(target):
+                return SwitchOutcome(mode=mode)
+            return SwitchOutcome(mode=mode, reauthorize_tenant=target)
         if mode is not SwitchMode.REMINT:
-            raise CapabilityNotSupported(f"tenant switch mode {mode.value!r} is not wired into the host yet")
+            logger.warning(
+                "tenant switch: switch mode %r is not wired; cookie-only switch for %s", mode.value, username
+            )
+            return SwitchOutcome(mode=mode)
         if not refresh_token:
             return SwitchOutcome(mode=mode)
         try:

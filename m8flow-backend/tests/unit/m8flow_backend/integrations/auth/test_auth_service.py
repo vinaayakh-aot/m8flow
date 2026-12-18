@@ -119,14 +119,53 @@ def test_cookie_only_providers_skip_the_remint():
     assert provider.calls == []
 
 
-@pytest.mark.parametrize("mode", [SwitchMode.REAUTHORIZE, SwitchMode.REAUTHENTICATE])
-def test_redirect_switch_modes_fail_loudly_until_wired(mode):
+def _switch(provider, **overrides):
+    values = {"username": "editor", "tenant_id": "t2", "refresh_token": "rt", "issuer": IssuerRef(value="m8flow")}
+    values.update(overrides)
+    return AuthService(provider).switch_tenant(**values)
+
+
+def test_reauthorize_names_the_tenant_to_sign_in_through():
+    provider = _LegacyProvider(refresh_result=TokenSet(access_token="x"))
+    provider.switch_mode = SwitchMode.REAUTHORIZE
+    outcome = _switch(provider, tenant_alias="acme", token_tenant=TenantRef(id="t1", alias="other"))
+    assert outcome.mode is SwitchMode.REAUTHORIZE
+    assert outcome.reauthorize_tenant == TenantRef(id="t2", alias="acme")
+    assert outcome.tokens is None
+    assert provider.calls == []
+
+
+def test_reauthorize_without_a_token_tenant_still_reauthorizes():
     provider = _LegacyProvider()
-    provider.switch_mode = mode
-    with pytest.raises(CapabilityNotSupported):
-        AuthService(provider).switch_tenant(
-            username="editor", tenant_id="t2", refresh_token="rt", issuer=IssuerRef(value="m8flow")
-        )
+    provider.switch_mode = SwitchMode.REAUTHORIZE
+    assert _switch(provider).reauthorize_tenant == TenantRef(id="t2")
+
+
+@pytest.mark.parametrize("token_tenant", [TenantRef(id="t2"), TenantRef(alias="acme"), TenantRef(id="x", alias="acme")])
+def test_reauthorize_is_skipped_when_the_token_is_already_for_the_tenant(token_tenant):
+    provider = _LegacyProvider()
+    provider.switch_mode = SwitchMode.REAUTHORIZE
+    outcome = _switch(provider, tenant_alias="acme", token_tenant=token_tenant)
+    assert outcome.reauthorize_tenant is None and outcome.tokens is None
+
+
+def test_reauthorize_invalidates_the_membership_cache(monkeypatch):
+    invalidated: list = []
+    monkeypatch.setattr(membership_cache, "invalidate", lambda username=None: invalidated.append(username))
+    provider = _LegacyProvider()
+    provider.switch_mode = SwitchMode.REAUTHORIZE
+    _switch(provider)
+    assert invalidated == ["editor"]
+
+
+def test_unwired_reauthenticate_degrades_to_a_cookie_switch(caplog):
+    provider = _LegacyProvider(refresh_result=TokenSet(access_token="x"))
+    provider.switch_mode = SwitchMode.REAUTHENTICATE
+    outcome = _switch(provider)
+    assert outcome.mode is SwitchMode.REAUTHENTICATE
+    assert outcome.tokens is None and outcome.reauthorize_tenant is None
+    assert provider.calls == []
+    assert "not wired" in caplog.text
 
 
 def test_switch_reflects_new_tenant_on_the_reference_fake():
@@ -175,10 +214,55 @@ def test_trust_domain_uses_the_provider_classifier_when_present():
     assert AuthService(provider).trust_domain(_claims()) is TrustDomain.TENANT
 
 
-def test_base_provider_default_trust_domain_follows_is_master_issuer():
+def test_base_provider_default_trust_domain_is_shared():
     provider = InMemoryAuthProvider(FakeAuthSettings())
     assert provider.trust_domain(_claims()) is TrustDomain.SHARED
+    assert provider.is_master_issuer(_claims()) is False
     assert provider.switch_mode is SwitchMode.REMINT
+
+
+def test_base_provider_trust_domain_honours_the_value_stamped_at_verification():
+    provider = InMemoryAuthProvider(FakeAuthSettings())
+    stamped = _claims(trust_domain=TrustDomain.PLATFORM)
+    assert provider.trust_domain(stamped) is TrustDomain.PLATFORM
+    assert provider.is_master_issuer(stamped) is True
+
+
+def test_is_master_issuer_derives_from_an_overridden_trust_domain():
+    class _PlatformEverywhere(InMemoryAuthProvider):
+        def trust_domain(self, claims):
+            return TrustDomain.PLATFORM
+
+    provider = _PlatformEverywhere(FakeAuthSettings())
+    assert provider.is_master_issuer(_claims()) is True
+    assert AuthService(provider).is_platform_session(_claims()) is True
+
+
+_NARROW_CAPABILITIES = ("user_admin", "tenant_admin", "group_admin", "role_admin")
+
+
+def test_narrow_admin_capabilities_default_to_the_directory_admin():
+    from m8flow_backend.integrations.auth.base.provider import AuthProvider
+
+    class _Directory:
+        directory_admin = object()
+
+    provider = _Directory()
+    for name in _NARROW_CAPABILITIES:
+        assert getattr(AuthProvider, name).fget(provider) is provider.directory_admin
+
+
+def test_narrow_admin_capabilities_are_declined_with_the_directory_admin():
+    from m8flow_backend.integrations.auth.base.provider import AuthProvider
+
+    class _NoDirectory:
+        @property
+        def directory_admin(self):
+            return AuthProvider.directory_admin.fget(self)
+
+    for name in _NARROW_CAPABILITIES:
+        with pytest.raises(CapabilityNotSupported):
+            getattr(AuthProvider, name).fget(_NoDirectory())
 
 
 # --- memberships ------------------------------------------------------------

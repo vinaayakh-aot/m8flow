@@ -3,11 +3,9 @@ directory, against ``FakeOidcIssuer(shape="auth0")`` and
 ``FakeAuth0Management``. No network."""
 from __future__ import annotations
 
-import time
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
 
 from m8flow_backend.integrations.auth.auth0.provider import Auth0Provider
 from m8flow_backend.integrations.auth.auth0.settings import Auth0Settings
@@ -19,7 +17,7 @@ from m8flow_backend.integrations.auth.base.errors import (
 )
 from m8flow_backend.integrations.auth.base.models import Group, IssuerRef, SwitchMode, TenantRef, TrustDomain
 from m8flow_backend.integrations.auth.core import AuthService
-from m8flow_backend.integrations.auth.testing.conformance import AuthProviderConformance
+from m8flow_backend.integrations.auth.testing.conformance import DirectoryAdminConformance, OidcIssuerConformance
 from m8flow_backend.integrations.auth.testing.fake_auth0_management import FakeAuth0Management
 from m8flow_backend.integrations.auth.testing.fake_oidc_issuer import FakeOidcIssuer
 
@@ -79,7 +77,7 @@ def provider(fake, mgmt):
 # --- conformance -----------------------------------------------------------------
 
 
-class TestAuth0Conformance(AuthProviderConformance):
+class TestAuth0Conformance(OidcIssuerConformance):
     declined_capabilities = frozenset({"provisioning"})
 
     @pytest.fixture(autouse=True)
@@ -87,28 +85,10 @@ class TestAuth0Conformance(AuthProviderConformance):
         self.fake = fake
         self.mgmt = mgmt
         mgmt.add_user("conformance-user")
+        fake.claims_for = lambda username: {
+            f"{NS}/user": {"username": username, "email": f"{username}@x", "email_verified": True}
+        }
         self.provider = Auth0Provider(Auth0Settings.from_env(_env(fake, mgmt)))
-
-    def build_provider(self):
-        return self.provider
-
-    def issuer(self):
-        return IssuerRef(value="default")
-
-    def issue_authorization_code(self, *, username):
-        self.fake.extra_claims = {f"{NS}/user": {"username": username, "email": f"{username}@x", "email_verified": True}}
-        return self.fake.issue_code(username)
-
-    def tampered_access_token(self, *, username):
-        other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        claims = {"iss": ISSUER, "sub": "x", "aud": self.fake.audience, "exp": int(time.time()) + 60}
-        return self.fake.sign(claims, key=other_key)
-
-    def expired_access_token(self, *, username):
-        return self.fake.access_token(username, exp=int(time.time()) - 600, iat=int(time.time()) - 4200)
-
-    def wrong_issuer_access_token(self, *, username):
-        return self.fake.access_token(username, iss="https://evil.example/")
 
     def access_token_with_multiple_memberships(self, *, username, tenant_refs):
         grants = [{"tenant": {"id": r.id, "alias": r.alias}, "groups": []} for r in tenant_refs]
@@ -118,6 +98,19 @@ class TestAuth0Conformance(AuthProviderConformance):
         self.mgmt.down = True
         with pytest.raises(ProviderUnavailable):
             self.provider.list_memberships(username="conformance-user")
+
+
+class TestAuth0DirectoryConformance(DirectoryAdminConformance):
+    @pytest.fixture(autouse=True)
+    def _idp(self, provider, mgmt):
+        self.provider = provider
+        self.mgmt = mgmt
+
+    def directory(self):
+        return self.provider.directory_admin
+
+    def seed_user(self, username):
+        self.mgmt.add_user(username)
 
 
 # --- claims -------------------------------------------------------------------------

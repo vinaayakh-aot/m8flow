@@ -38,6 +38,9 @@ You need the following:
 
 ## Set up the Auth0 tenant
 
+For a full walkthrough of the Auth0 dashboard, including test users, see
+[Set up Auth0 step by step](set-up-auth0-step-by-step.md).
+
 The bootstrap script creates the m8flow API, the web application, the
 database connection, and the post-login Action. You can run it again safely:
 it updates what already exists.
@@ -110,6 +113,7 @@ To add platform administrators, follow these steps:
    M8FLOW_OIDC_PLATFORM_ISSUER=https://<ops-tenant>.auth0.com/
    M8FLOW_OIDC_PLATFORM_CLIENT_ID=<ops-client-id>
    M8FLOW_OIDC_PLATFORM_CLIENT_SECRET=<ops-client-secret>
+   M8FLOW_OIDC_PLATFORM_AUTHORIZE_PARAMS=audience=https://api.m8flow.example
    ```
 
 4. Restart the backend.

@@ -19,12 +19,20 @@ this file quietly weakening the assertion for every provider.
 """
 from __future__ import annotations
 
+import time
+
 import pytest
 
-from m8flow_backend.integrations.auth.base.errors import CapabilityNotSupported, TokenInvalid, UserNotFound
+from m8flow_backend.integrations.auth.base.errors import (
+    CapabilityNotSupported,
+    ProviderUnavailable,
+    TokenInvalid,
+    UserNotFound,
+)
 from m8flow_backend.integrations.auth.base.models import IssuerRef, TenantRef, TrustDomain
 from m8flow_backend.integrations.auth.base.provider import AuthProvider
 from m8flow_backend.integrations.auth.core import AuthService, SwitchMode
+from m8flow_backend.integrations.auth.testing.fake_oidc_issuer import FakeOidcIssuer
 
 #: Every capability accessor AuthProvider exposes (auth-provider-seam
 #: wayfinder map, ticket 13's split). A conforming provider either returns
@@ -254,11 +262,19 @@ class AuthProviderConformance:
         code = self.issue_authorization_code(username=_USERNAME)
         tokens = provider.exchange_code(code=code, redirect_uri="https://app.example/cb", issuer=issuer)
         service = AuthService(provider)
-        if service.switch_mode is not SwitchMode.REMINT:
-            pytest.skip("only REMINT switching is wired into AuthService today")
         outcome = service.switch_tenant(
             username=_USERNAME, tenant_id="tenant-xyz", refresh_token=tokens.refresh_token, issuer=issuer
         )
+        assert outcome.mode is service.switch_mode
+        if service.switch_mode is SwitchMode.REAUTHORIZE:
+            # The token can't carry another tenant: the host signs in again.
+            assert outcome.tokens is None
+            assert outcome.reauthorize_tenant is not None and outcome.reauthorize_tenant.id == "tenant-xyz"
+            return
+        if service.switch_mode is not SwitchMode.REMINT:
+            # Cookie-only (or a mode not wired yet): nothing changes at the IdP.
+            assert outcome.tokens is None and outcome.reauthorize_tenant is None
+            return
         assert outcome.tokens is not None
         claims = provider.verify_token(outcome.tokens.access_token)
         assert claims.active_tenant_ref is not None
@@ -269,3 +285,162 @@ class AuthProviderConformance:
         assert set(capabilities) == set(ALL_CAPABILITIES)
         for name in ALL_CAPABILITIES:
             assert capabilities[name] is (name not in self.declined_capabilities)
+
+
+class OidcIssuerConformance(AuthProviderConformance):
+    """``AuthProviderConformance`` for a provider built on the OIDC engine and
+    tested against a ``FakeOidcIssuer``. Set ``self.fake`` (the issuer) and
+    ``self.provider`` in an autouse fixture, with the fake's ``get`` / ``post``
+    patched over ``requests``; the token hooks below come for free. Override
+    ``access_token_with_multiple_memberships`` (where your IdP puts tenants)
+    and anything your provider does differently."""
+
+    fake: FakeOidcIssuer
+    provider: AuthProvider
+
+    def build_provider(self) -> AuthProvider:
+        return self.provider
+
+    def issue_authorization_code(self, *, username: str) -> str:
+        return self.fake.issue_code(username)
+
+    def tampered_access_token(self, *, username: str) -> str:
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        claims = {"iss": self.fake.issuer, "sub": "x", "aud": self.fake.audience, "exp": int(time.time()) + 60}
+        return self.fake.sign(claims, key=other_key)
+
+    def expired_access_token(self, *, username: str) -> str:
+        # Past any clock leeway a provider allows (the generic provider: 60 s).
+        now = int(time.time())
+        return self.fake.access_token(username, exp=now - 600, iat=now - 4200)
+
+    def wrong_issuer_access_token(self, *, username: str) -> str:
+        return self.fake.access_token(username, iss="https://evil.example/")
+
+    def trigger_provider_unavailable(self) -> None:
+        import requests
+
+        def _down(*args, **kwargs):
+            raise requests.ConnectionError("idp down")
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("requests.get", _down)
+            # The fixture builds a provider per test, so no signing key is cached.
+            with pytest.raises(ProviderUnavailable):
+                self.provider.verify_token(self.fake.access_token("someone"))
+
+
+class DirectoryAdminConformance:
+    """The ``SupportsDirectoryAdmin`` contract, the interface the tenant
+    administration pages use. Subclass it for a provider whose
+    ``directory_admin`` is supported, override the hooks, and leave every
+    ``test_*`` method alone.
+
+    It pins the rules every directory must agree on, whatever the IdP calls
+    them: a new tenant has the default groups, roles are granted through
+    those groups, and an unknown user has no memberships rather than an
+    error."""
+
+    #: The neutral role each default group grants (from ``base/roles.py``).
+    default_role = "editor"
+
+    def directory(self):
+        """The provider's ``directory_admin``."""
+        raise NotImplementedError
+
+    def seed_user(self, username: str) -> None:
+        """Make ``username`` exist in the IdP's user store, outside any tenant."""
+        raise NotImplementedError
+
+    # --- the contract --------------------------------------------------------
+
+    def _new_tenant(self, alias: str = "conformance-co"):
+        return self.directory().create_tenant(alias=alias, name="Conformance Co")
+
+    def test_create_tenant_round_trips_through_get_and_update(self):
+        from m8flow_backend.integrations.auth.base.errors import TenantNotFound
+
+        tenant = self._new_tenant()
+        assert tenant.ref.id, "a created tenant has a stable id"
+        assert tenant.ref.alias == "conformance-co"
+        assert self.directory().get_tenant(TenantRef(id=tenant.ref.id)).ref.same_tenant_as(tenant.ref)
+
+        renamed = self.directory().update_tenant(TenantRef(id=tenant.ref.id), name="Renamed Co")
+        assert renamed.display_name == "Renamed Co"
+
+        self.directory().delete_tenant(TenantRef(id=tenant.ref.id))
+        with pytest.raises(TenantNotFound):
+            self.directory().get_tenant(TenantRef(id=tenant.ref.id))
+
+    def test_a_new_tenant_has_every_default_group_granting_its_role(self):
+        from m8flow_backend.integrations.auth.base.roles import DEFAULT_GROUP_FOR_TENANT_ROLE
+
+        tenant = self._new_tenant()
+        groups = {group.identifier: group for group in self.directory().list_groups(tenant.ref)}
+        for role, group_name in DEFAULT_GROUP_FOR_TENANT_ROLE.items():
+            assert group_name in groups, f"missing default group {group_name!r}"
+            assert role in self.directory().roles_for_group(groups[group_name])
+
+    def test_ensure_default_groups_is_idempotent(self):
+        tenant = self._new_tenant()
+        first = sorted(group.identifier for group in self.directory().ensure_default_groups(tenant.ref))
+        second = sorted(group.identifier for group in self.directory().ensure_default_groups(tenant.ref))
+        assert first == second
+        assert sorted({g.identifier for g in self.directory().list_groups(tenant.ref)}) == sorted(set(first))
+
+    def test_members_are_added_listed_and_removed(self):
+        tenant = self._new_tenant()
+        self.seed_user("member-1")
+        membership = self.directory().add_member(username="member-1", tenant_ref=tenant.ref)
+        assert membership.tenant_ref.shares_identifier_with(tenant.ref)
+        assert self.directory().get_member(username="member-1", tenant_ref=tenant.ref).username == "member-1"
+        assert "member-1" in [u.username for u in self.directory().list_members(tenant_ref=tenant.ref)]
+
+        self.directory().remove_member(username="member-1", tenant_ref=tenant.ref)
+        with pytest.raises(UserNotFound):
+            self.directory().get_member(username="member-1", tenant_ref=tenant.ref)
+
+    def test_assigning_a_role_grants_it_through_the_default_group(self):
+        from m8flow_backend.integrations.auth.base.roles import DEFAULT_GROUP_FOR_TENANT_ROLE
+
+        tenant = self._new_tenant()
+        self.seed_user("member-2")
+        self.directory().add_member(username="member-2", tenant_ref=tenant.ref)
+
+        granted = self.directory().assign_roles(
+            username="member-2", tenant_ref=tenant.ref, roles=[self.default_role, "not-a-role"]
+        )
+        assert granted.roles == [self.default_role], "assign_roles reports the normalized roles it granted"
+
+        group_name = DEFAULT_GROUP_FOR_TENANT_ROLE[self.default_role]
+        member_groups = [g.identifier for g in self.directory().list_member_groups(username="member-2", tenant_ref=tenant.ref)]
+        assert group_name in member_groups
+        (membership,) = [
+            m for m in self.directory().list_memberships(username="member-2") if m.tenant_ref.shares_identifier_with(tenant.ref)
+        ]
+        assert self.default_role in membership.roles
+        assert group_name in membership.groups
+
+        self.directory().remove_roles(username="member-2", tenant_ref=tenant.ref, roles=[self.default_role])
+        member_groups = [g.identifier for g in self.directory().list_member_groups(username="member-2", tenant_ref=tenant.ref)]
+        assert group_name not in member_groups
+
+    def test_set_group_roles_is_what_roles_for_group_reports(self):
+        tenant = self._new_tenant()
+        group = self.directory().create_group(tenant.ref, identifier="Custom")
+        updated = self.directory().set_group_roles(group, roles=["reviewer", "viewer"])
+        assert sorted(self.directory().roles_for_group(updated)) == ["reviewer", "viewer"]
+
+    def test_an_unknown_user_has_no_memberships(self):
+        assert self.directory().list_memberships(username="nobody-at-all") == []
+
+    def test_an_unknown_member_or_tenant_raises_neutral_errors(self):
+        from m8flow_backend.integrations.auth.base.errors import TenantNotFound
+
+        tenant = self._new_tenant()
+        with pytest.raises(UserNotFound):
+            self.directory().get_member(username="nobody-at-all", tenant_ref=tenant.ref)
+        with pytest.raises(TenantNotFound):
+            self.directory().get_tenant(TenantRef(id="no-such-tenant"))

@@ -52,14 +52,15 @@ construction, not at first call). Four groups:
   string (see below): `build_login_url`, `exchange_code`, `refresh`,
   `build_logout_url`
 - **Token + directory read:** `verify_token → VerifiedClaims`, `get_user`,
-  `search_users`, `list_memberships`, `set_active_tenant`
+  `search_users`, `list_memberships`. `set_active_tenant` /
+  `clear_active_tenant` are concrete (default: `CapabilityNotSupported`) and
+  required only for `REMINT` providers
 - **Provider self-description** — small, mostly-static facts a caller needs
   before/without a request in flight: `default_issuer`, `default_tenant_ref`,
-  `authorization_endpoint_url`, `default_issuer_claim`. `is_master_issuer` is
-  the **one deliberate exception** to the ABC rule — it has a safe concrete
-  default (`return False`) rather than `@abstractmethod`, since a plain
-  yes/no question with an always-safe default doesn't need capability
-  ceremony.
+  `authorization_endpoint_url` (implemented by `OidcAuthProvider`),
+  `default_issuer_claim`. `trust_domain` is the one trust fact a provider
+  declares (default: the stamped value, else `SHARED`); `is_master_issuer`
+  derives from it.
 - **Optional capability accessors (properties):** `user_admin`,
   `tenant_admin`, `group_admin`, `role_admin`, `directory_admin` (a
   compatibility aggregate composing all four), and `provisioning`. Each
@@ -162,9 +163,9 @@ with the provider your call site resolves: `AuthService(get_auth_provider())`.
 | Provider fact (concrete default on `AuthProvider`) | Consumed by `AuthService` for |
 |---|---|
 | `switch_mode` (default `REMINT`) | `switch_tenant` (login finalization / tenant switch), `end_session` (logout) |
-| `trust_domain(claims)` (default: `PLATFORM` iff `is_master_issuer`, else `SHARED`) | `is_platform_session`, the trust policy (`base/trust.py`: `super-admin` only from `PLATFORM`) |
+| `trust_domain(claims)` (default: the value stamped at verification, else `SHARED`) | `is_platform_session`, the trust policy (`base/trust.py`: `super-admin` only from `PLATFORM`) |
 | `list_memberships` | `directory_memberships*`, `memberships_for_switcher`, thin-token enrichment |
-| `membership_cache_scope(issuer)` (optional; default: the issuer) | membership-cache isolation between directories |
+| `membership_cache_scope(issuer)` (default: the issuer) | membership-cache isolation between directories |
 | `VerifiedClaims.memberships_complete` / `Membership.roles_complete` (default `False`) | whether token memberships are authoritative (`core/membership.py`) |
 
 Opt-in switches, all **off by default** (default behaviour is pinned by
@@ -231,9 +232,9 @@ provider class a thin translation layer.
 1. **Subclass `AuthProvider`** and implement every abstract method — the
    session/verify/directory-read group plus the self-description group
    (`default_issuer`, `default_tenant_ref`, `authorization_endpoint_url`,
-   `default_issuer_claim`; `is_master_issuer` already has a safe default and
-   only needs overriding if your provider has a real master/root issuer
-   concept). Session methods take `issuer: IssuerRef` — your provider decides
+   `default_issuer_claim`; on `OidcAuthProvider`, `authorization_endpoint_url`
+   is already implemented). If your provider has a platform issuer, override
+   `trust_domain`; `is_master_issuer` derives from it. Session methods take `issuer: IssuerRef` — your provider decides
    what its `value` means (Keycloak: a realm name). Accept and return only
    `base.models` objects, and raise only `base.errors`. Keep vendor
    vocabulary inside your provider package. Because `AuthProvider` is an
@@ -251,11 +252,13 @@ provider class a thin translation layer.
    `client_auth_params` — `internalize_url` has a no-op default, override
    only if you have a public/internal URL split like Keycloak's Docker
    networking) plus `OidcAuthProvider.map_claims`. Optional hooks with
-   Keycloak-preserving defaults cover the rest (`scopes`,
-   `extra_authorize_params`, `client_id_for`, `client_auth_headers`,
+   Keycloak-preserving defaults cover the rest (`scopes(realm)`,
+   `extra_authorize_params`, `logout_params`, `client_id_for`,
    `client_auth_for`, `supported_algorithms`, `leeway_seconds`,
-   `signing_key`, `untrusted_issuer_message`); `oidc/client.py` overrides
-   them all. `keycloak/oidc.py` is the
+   `signing_key`, `untrusted_issuer_message`); `oidc/client.py` fills them
+   per issuer without replacing the URL builders. A provider built on
+   `OidcProvider` overrides `extend_claims(claims, payload, config)`, not
+   `map_claims`. `keycloak/oidc.py` is the
    worked example: it shrinks to realm-URL templating plus Keycloak's own
    issuer/audience rules on top of this base.
 2. **Optional capabilities:** if your provider mutates the directory or

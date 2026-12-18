@@ -96,8 +96,8 @@ def active_membership_needs_enrichment(
     ``require_lane_groups=True``.
 
     A membership whose issuer asserted ``roles_complete`` *and* that carries
-    groups whenever lanes are required is authoritative as-is; no provider
-    sets ``roles_complete`` today, so this is the existing rule unchanged.
+    groups whenever lanes are required is authoritative as-is (the ``auth0``
+    directory and token set ``roles_complete``; Keycloak never does).
     """
     if not memberships:
         return False

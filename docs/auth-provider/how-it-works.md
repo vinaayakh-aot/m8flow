@@ -30,20 +30,23 @@ The auth code has three layers, each calling only the one beneath it:
 | Session (OIDC) | `build_login_url`, `exchange_code`, `refresh`, `build_logout_url` | Browser login and logout, token grants. Every call takes an opaque `IssuerRef` (Keycloak: a realm name). |
 | Verification | `verify_token(token) -> VerifiedClaims` | Verify signature, issuer, audience and expiry, then map claims. |
 | Directory reads | `get_user`, `search_users`, `list_memberships(username)` | `list_memberships` is the source of truth when a token's membership list is thin. |
-| Active tenant | `set_active_tenant`, `clear_active_tenant` | Server-side "active tenant" state for providers that switch by re-minting the token. |
 | Self-description | `default_issuer`, `default_tenant_ref`, `authorization_endpoint_url`, `default_issuer_claim` | The login entry point and the default tenant. |
 
 ### Optional, with safe defaults
 
 | Member | Default | Meaning |
 |---|---|---|
-| `is_master_issuer(claims)` | `False` | Did the token come from the platform/bootstrap issuer? |
 | `switch_mode` | `SwitchMode.REMINT` | How a token comes to carry a different tenant (see [Switch modes](#switch-modes)). |
-| `trust_domain(claims)` | `PLATFORM` if `is_master_issuer`, else `SHARED` | The kind of issuer: platform, shared (many tenants), or tenant (one tenant). |
-| `user_admin`, `tenant_admin`, `group_admin`, `role_admin`, `directory_admin`, `provisioning` | raise `CapabilityNotSupported` | Admin features the IdP supports. The tenant-management UI uses them. |
+| `trust_domain(claims)` | The value stamped at verification, else `SHARED` | The kind of issuer: platform, shared (many tenants), or tenant (one tenant). The one trust fact a provider declares. |
+| `is_master_issuer(claims)` | `trust_domain(claims)` is `PLATFORM` | Did the token come from the platform issuer? Derived; override `trust_domain` instead. |
+| `set_active_tenant`, `clear_active_tenant` | raise `CapabilityNotSupported` | Server-side "active tenant" state. Required for `REMINT` providers; `AuthService` calls them only in that mode. |
+| `build_tenant_login_url(...)` | raise `CapabilityNotSupported` | An authorize URL scoped to one tenant. Required for `REAUTHORIZE` providers. |
+| `membership_cache_scope(issuer)` | the issuer | Isolates the opt-in membership cache between directories. |
+| `directory_admin`, `provisioning` | raise `CapabilityNotSupported` | Admin features the IdP supports. The tenant-management UI uses them. |
+| `user_admin`, `tenant_admin`, `group_admin`, `role_admin` | `directory_admin` | A provider with a full directory overrides `directory_admin` only. |
 
 `OidcAuthProvider` (`base/oidc.py`) implements the session and verification
-methods for any spec-compliant IdP. A subclass supplies an `OidcClient` (URLs,
+methods, and `authorization_endpoint_url`, for any spec-compliant IdP. A subclass supplies an `OidcClient` (URLs,
 issuer and audience rules, client authentication) and implements
 `map_claims(payload)`. The [provider guide](./writing-a-provider.md) walks
 through this.
@@ -213,9 +216,13 @@ GET /v1.0/login?tenant=<alias>&tenant_finalization=1&redirect_url=...
    to the token's.
 4. Requires a membership for that tenant (403 `tenant_not_available`).
 5. Provisions the local user and syncs groups for that tenant.
-6. Calls `AuthService.switch_tenant(...)` (see [Switch modes](#switch-modes)).
-7. Redirects. It sets new token cookies if the token was re-minted, and
-   **always** sets `m8flow_selected_tenant`.
+6. Calls `AuthService.switch_tenant(...)` (see [Switch modes](#switch-modes)),
+   and returns the outcome to the `/v1.0/login` route.
+
+The route then responds. For a `REAUTHORIZE` outcome it starts a sign-in
+through the target tenant. Otherwise it redirects to `redirect_url`, and sets
+new token cookies if the token was re-minted. Either way it **always** sets
+`m8flow_selected_tenant`.
 
 ## Switch modes
 
@@ -225,8 +232,8 @@ The provider declares `switch_mode`; `AuthService.switch_tenant` runs the flow.
 |---|---|---|---|
 | `REMINT` | Keycloak Organizations | `set_active_tenant` writes server-side state (Keycloak: the `m8flow_active_tenant` user attribute), then `refresh` re-mints a token carrying the new tenant. Any provider error degrades to "cookie switched, token catches up later". | Wired |
 | `COOKIE_ONLY` | Tokens that are not tenant-bound | Only the cookie changes. | Wired |
-| `REAUTHORIZE` | Auth0 Organizations (`auth0` provider) | Tenant finalization sets the cookie, then redirects to `provider.build_tenant_login_url(...)`: a new authorize request with `organization=...`, silent if the IdP session is alive. Skipped when the token is already for that tenant. | Wired in tenant finalization; `AuthService.switch_tenant` still raises `CapabilityNotSupported` for it |
-| `REAUTHENTICATE` | Keycloak realm-per-tenant | Log in at the target tenant's own issuer. | Declared; raises `CapabilityNotSupported` until the host handles the redirect |
+| `REAUTHORIZE` | Auth0 Organizations (`auth0` provider) | The outcome names the tenant to sign in through. The route sets the cookie, then redirects to `provider.build_tenant_login_url(...)`: a new authorize request with `organization=...`, silent if the IdP session is alive. Skipped when the token is already for that tenant. If the provider can't build the URL, the switch stays cookie-only. | Wired |
+| `REAUTHENTICATE` | Keycloak realm-per-tenant | Log in at the target tenant's own issuer. | Declared; degrades to a cookie-only switch with a warning until the host handles the redirect |
 
 ## Logout
 

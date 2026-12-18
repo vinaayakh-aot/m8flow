@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from m8flow_backend.integrations.auth.base.models import Membership, TenantRef, TrustDomain, VerifiedClaims
+from m8flow_backend.integrations.auth.base.models import IssuerRef, Membership, TenantRef, TrustDomain, VerifiedClaims
 from m8flow_backend.integrations.auth.base.oidc import OidcClient
 from m8flow_backend.integrations.auth.core import AuthService
 from m8flow_backend.integrations.auth.core.contract import CONTRACT_CLAIMS_ENV, DEFAULT_CONTRACT_CLAIM_KEY
@@ -352,7 +352,7 @@ class _HookedClient(OidcClient):
     def client_auth_params(self):
         return {}
 
-    def scopes(self):
+    def scopes(self, realm):
         return ("openid", "email", "profile", "offline_access")
 
     def extra_authorize_params(self, realm):
@@ -366,3 +366,32 @@ def test_oidc_hooks_extend_the_authorization_request_without_overriding_core_par
     assert query["audience"] == ["https://api.example"]
     assert query["organization"] == ["org_123"]
     assert query["state"] == ["s1"]
+
+
+def test_keycloak_authorization_endpoint_is_the_public_realm_auth_url(make_provider):
+    provider = make_provider()
+    assert provider.authorization_endpoint_url(IssuerRef(value="m8flow")) == (
+        f"{_PUBLIC}/realms/m8flow/protocol/openid-connect/auth"
+    )
+    assert provider.authorization_endpoint_url(IssuerRef(value="master")) == (
+        f"{_PUBLIC}/realms/master/protocol/openid-connect/auth"
+    )
+
+
+def test_keycloak_narrow_admin_capabilities_share_the_directory_admin(make_provider):
+    from m8flow_backend.integrations.auth.base.capabilities import (
+        SupportsGroupAdmin,
+        SupportsRoleAdmin,
+        SupportsTenantAdmin,
+        SupportsUserAdmin,
+    )
+
+    provider = make_provider()
+    for name, interface in (
+        ("user_admin", SupportsUserAdmin),
+        ("tenant_admin", SupportsTenantAdmin),
+        ("group_admin", SupportsGroupAdmin),
+        ("role_admin", SupportsRoleAdmin),
+    ):
+        assert isinstance(getattr(provider, name), interface)
+        assert type(getattr(provider, name)) is type(provider.directory_admin)

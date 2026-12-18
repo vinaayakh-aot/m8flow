@@ -463,17 +463,18 @@ def test_logout_clears_active_tenant_using_a_keycloak_id_token_verified_as_an_ac
     assert cleared == ["editor"]
 
 
-def test_logout_skips_active_tenant_cleanup_when_the_id_token_has_no_preferred_username(
+def test_logout_cleans_up_by_the_verified_username_when_the_id_token_has_no_preferred_username(
     client, monkeypatch, cleared
 ):
-    # G11: the raw Keycloak claim name is read; an IdP without it skips cleanup.
+    # G11 fixed: cleanup reads the provider's verified username, not the raw
+    # Keycloak claim name, so a token carrying only ``username`` still cleans up.
     private_key = _rsa_idp(monkeypatch)
     id_token = _keycloak_id_token(private_key, preferred_username=None, username="editor")
 
     response = client.get("/v1.0/logout", query_string={"redirect_url": _REDIRECT, "id_token": id_token})
 
     assert response.status_code == 302
-    assert cleared == []
+    assert cleared == ["editor"]
 
 
 def test_logout_still_succeeds_when_the_id_token_cannot_be_verified(client, monkeypatch, cleared):

@@ -39,6 +39,7 @@ from m8flow_backend.integrations.auth.base.models import (
 from m8flow_backend.integrations.auth.base.roles import SUPER_ADMIN_ROLE, VALID_TENANT_ROLE_NAMES
 from m8flow_backend.integrations.auth.core.contract import parse_contract_claim
 from m8flow_backend.integrations.auth.oidc.provider import OidcProvider
+from m8flow_backend.integrations.auth.oidc.settings import IssuerConfig
 
 
 class Auth0Provider(OidcProvider):
@@ -53,12 +54,9 @@ class Auth0Provider(OidcProvider):
 
     # --- claims ------------------------------------------------------------
 
-    def map_claims(self, payload: dict[str, Any]) -> VerifiedClaims:
-        config = self.settings.resolve(payload.get("iss"))
-        if config is None:
-            raise ValueError("Token issuer is not a configured OIDC issuer")
-        base = self.settings.claims.to_verified_claims(payload, issuer_key=config.key, trust_domain=config.trust_domain)
-
+    def extend_claims(self, base: VerifiedClaims, payload: dict[str, Any], config: IssuerConfig) -> VerifiedClaims:
+        """The m8flow Action always adds the contract claim, so it is read
+        under Auth0's namespace whatever ``M8FLOW_AUTH_CONTRACT_CLAIMS`` says."""
         user = payload.get(self._auth0.user_claim_key)
         user = user if isinstance(user, dict) else {}
         username = _text(user.get("username")) or base.username
@@ -87,7 +85,7 @@ class Auth0Provider(OidcProvider):
             # tenant's complete roles.
             memberships = [
                 replace(m, roles=list(dict.fromkeys([*m.roles, *tenant_roles])), roles_complete=True)
-                if _same_tenant(m.tenant_ref, active)
+                if m.tenant_ref.shares_identifier_with(active)
                 else m
                 for m in memberships
             ] or [Membership(tenant_ref=active, roles=tenant_roles, roles_complete=True)]
@@ -138,22 +136,6 @@ class Auth0Provider(OidcProvider):
         return self._directory.list_memberships(username=username)
 
     @property
-    def user_admin(self) -> SupportsDirectoryAdmin:
-        return self._require_directory()
-
-    @property
-    def tenant_admin(self) -> SupportsDirectoryAdmin:
-        return self._require_directory()
-
-    @property
-    def group_admin(self) -> SupportsDirectoryAdmin:
-        return self._require_directory()
-
-    @property
-    def role_admin(self) -> SupportsDirectoryAdmin:
-        return self._require_directory()
-
-    @property
     def directory_admin(self) -> SupportsDirectoryAdmin:
         return self._require_directory()
 
@@ -173,6 +155,3 @@ def _permission_roles(value: Any) -> list[str]:
         )
     )
 
-
-def _same_tenant(a: TenantRef, b: TenantRef) -> bool:
-    return bool({v for v in (a.id, a.alias) if v} & {v for v in (b.id, b.alias) if v})

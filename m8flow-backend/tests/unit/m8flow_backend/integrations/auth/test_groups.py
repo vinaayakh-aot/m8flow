@@ -138,8 +138,9 @@ def test_assign_roles_adds_member_to_mapped_group(monkeypatch):
     membership = KeycloakAuthProvider().directory_admin.assign_roles(
         username="ada",
         tenant_ref=TenantRef(id="org-1"),
-        roles=["tenant-admin"],
+        roles=["tenant-admin", "not-a-role"],
     )
+    # DirectoryAdminConformance's rule: the normalized roles actually granted.
     assert membership.roles == ["tenant-admin"]
     assert put_urls == [f"{GROUPS_URL}/g-admin/members/u1"]
 

@@ -82,7 +82,8 @@ class OidcClient(ABC):
 
     @abstractmethod
     def logout_endpoint(self, realm: str) -> str:
-        """Browser-facing RP-initiated logout URL for ``realm``, no query."""
+        """Browser-facing RP-initiated logout URL for ``realm``, no query, or
+        ``""`` if the issuer has no end-session endpoint."""
         raise NotImplementedError
 
     def internalize_url(self, url: str) -> str:
@@ -124,22 +125,17 @@ class OidcClient(ABC):
         another RFC 7521/7523 strategy overrides this."""
         raise NotImplementedError
 
-    def scopes(self) -> tuple[str, ...]:
-        """OAuth scopes requested at login. Default ``openid email profile``;
-        e.g. Auth0 adds ``offline_access`` to receive refresh tokens."""
+    def scopes(self, realm: str) -> tuple[str, ...]:
+        """OAuth scopes requested at login for ``realm``. Default ``openid
+        email profile``; e.g. Auth0 adds ``offline_access`` to receive refresh
+        tokens."""
+        del realm
         return ("openid", "email", "profile")
 
     def extra_authorize_params(self, realm: str) -> dict[str, str]:
         """Extra authorization-request parameters for ``realm`` (e.g. Auth0's
         ``audience`` / ``organization``). Default none."""
         del realm
-        return {}
-
-    def client_auth_headers(self) -> dict[str, str]:
-        """Extra HTTP headers for a token-endpoint POST, e.g. an RFC 6749
-        §2.3.1 ``Authorization: Basic`` header for ``client_secret_basic``.
-        Default none (``client_secret_post`` puts credentials in the body via
-        ``client_auth_params``)."""
         return {}
 
     def supported_algorithms(self, realm: str) -> tuple[str, ...]:
@@ -161,10 +157,18 @@ class OidcClient(ABC):
 
     def client_auth_for(self, realm: str) -> tuple[dict[str, str], dict[str, str]]:
         """``(form fields, headers)`` authenticating the client at
-        ``realm``'s token endpoint. Default ``client_auth_params()`` and
-        ``client_auth_headers()``."""
+        ``realm``'s token endpoint. Default ``client_auth_params()`` in the
+        body and no headers; override for ``client_secret_basic`` (an RFC
+        6749 §2.3.1 ``Authorization`` header) or ``private_key_jwt``."""
         del realm
-        return self.client_auth_params(), self.client_auth_headers()
+        return self.client_auth_params(), {}
+
+    def logout_params(self, realm: str) -> dict[str, str]:
+        """Extra RP-initiated logout parameters for ``realm`` (e.g.
+        ``client_id``), placed before ``id_token_hint`` and
+        ``post_logout_redirect_uri``. Default none."""
+        del realm
+        return {}
 
     def signing_key(self, jwks: dict[str, Any], kid: str | None, alg: str):
         """The verification key for a token's ``kid``/``alg`` from ``jwks``,
@@ -174,7 +178,7 @@ class OidcClient(ABC):
         return self._signing_key(jwks, kid)
 
     #: TokenInvalid message for an issuer this client does not trust.
-    untrusted_issuer_message = "Token issuer is not a configured Keycloak realm"
+    untrusted_issuer_message = "Token issuer is not trusted"
 
     # --- JWKS: fetch/cache/verify -- spec-defined, do not override ----------
 
@@ -360,7 +364,7 @@ class OidcClient(ABC):
             "client_id": self.client_id_for(realm),
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": " ".join(self.scopes()),
+            "scope": " ".join(self.scopes(realm)),
             "state": state,
         }
         if prompt:
@@ -370,14 +374,20 @@ class OidcClient(ABC):
         return f"{self.authorization_endpoint(realm)}?{urlencode(params)}"
 
     def build_logout_url(self, *, realm: str, redirect_uri: str | None = None, id_token_hint: str | None = None) -> str:
-        params: dict[str, str] = {}
+        """RP-initiated logout at ``realm``'s end-session endpoint. When
+        ``logout_endpoint`` returns ``""`` (the issuer has none), logout is
+        local only: straight back to ``redirect_uri``."""
+        endpoint = self.logout_endpoint(realm)
+        if not endpoint:
+            return redirect_uri or "/"
+        params: dict[str, str] = dict(self.logout_params(realm))
         if id_token_hint:
             params["id_token_hint"] = id_token_hint
         if redirect_uri:
             params["post_logout_redirect_uri"] = redirect_uri
         if not params:
-            return self.logout_endpoint(realm)
-        return f"{self.logout_endpoint(realm)}?{urlencode(params)}"
+            return endpoint
+        return f"{endpoint}?{urlencode(params)}"
 
 
 class OidcAuthProvider(AuthProvider):
@@ -418,12 +428,19 @@ class OidcAuthProvider(AuthProvider):
         return self._oidc.build_logout_url(realm=issuer.value, redirect_uri=redirect_uri, id_token_hint=id_token_hint)
 
     def verify_token(self, token: str) -> VerifiedClaims:
-        payload = self._oidc.verify_access_token(token)
+        return self.claims_from_payload(self._oidc.verify_access_token(token))
+
+    def claims_from_payload(self, payload: dict[str, Any]) -> VerifiedClaims:
+        """``map_claims`` plus the host's trust policy, for a payload already
+        verified by any means (JWT signature, RFC 7662 introspection)."""
         try:
             claims = self.map_claims(payload)
         except ValueError as exc:
             raise TokenInvalid(str(exc)) from exc
         return enforce_trust_policy(claims, claims.trust_domain or self.trust_domain(claims))
+
+    def authorization_endpoint_url(self, issuer: IssuerRef) -> str:
+        return self._oidc.authorization_endpoint(issuer.value)
 
     @abstractmethod
     def map_claims(self, payload: dict[str, Any]) -> VerifiedClaims:

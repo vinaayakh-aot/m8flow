@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from dataclasses import dataclass, replace
 from typing import Any
 
 import jwt
@@ -24,7 +25,8 @@ from sqlalchemy.orm import Session
 
 from m8flow_core.models.user import UserModel
 from m8flow_backend.errors import ApiError
-from m8flow_backend.integrations.auth.base.models import IssuerRef, Membership, TenantRef, VerifiedClaims
+from m8flow_backend.integrations.auth.base.models import IssuerRef, VerifiedClaims
+from m8flow_backend.integrations.auth.core.switching import SwitchOutcome
 from m8flow_backend.auth.tenant_context import (
     SELECTED_TENANT_COOKIE_NAME,
     get_context_tenant_id,
@@ -84,27 +86,41 @@ def encode_auth_token(*, user: UserModel, extra: dict[str, Any] | None = None) -
 
 def decode_auth_token(token: str, maybe_token: str | None = None, **_kwargs) -> dict[str, Any]:
     actual = maybe_token if maybe_token is not None else token
+    payload, claims = _verify(actual)
+    _store_verified_payload(payload, verified_claims=claims)
+    return payload
+
+
+def session_username(token: str) -> str | None:
+    """The username a session token was issued to, or ``None``. Identity
+    provider tokens answer from the verified claims; m8flow's own local tokens
+    from the ``preferred_username`` that ``encode_auth_token`` writes. Raises
+    ``jwt.PyJWTError`` when the token does not verify."""
+    payload, claims = _verify(token)
+    username = claims.username if claims is not None else payload.get("preferred_username")
+    return username.strip() or None if isinstance(username, str) else None
+
+
+def _verify(token: str) -> tuple[dict[str, Any], VerifiedClaims | None]:
+    """Verify ``token``: m8flow's own HS256 tokens locally (no typed claims),
+    everything else through the auth provider."""
     try:
-        header = jwt.get_unverified_header(actual)
+        header = jwt.get_unverified_header(token)
     except jwt.PyJWTError as exc:
         raise jwt.InvalidTokenError("malformed token") from exc
-    alg = header.get("alg")
-    if alg == JWT_ALGORITHM:
-        payload = jwt.decode(actual, jwt_secret(), algorithms=[JWT_ALGORITHM])
-        _store_verified_payload(payload, verified_claims=None)
-        return payload
+    if header.get("alg") == JWT_ALGORITHM:
+        return jwt.decode(token, jwt_secret(), algorithms=[JWT_ALGORITHM]), None
     from m8flow_backend.integrations.auth import get_auth_provider
     from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable, TokenInvalid
 
     try:
-        claims = get_auth_provider().verify_token(actual)
+        claims = get_auth_provider().verify_token(token)
     except (TokenInvalid, ProviderUnavailable) as exc:
         raise jwt.InvalidTokenError(str(exc)) from exc
     payload = claims.jwt_claims
     if not isinstance(payload, dict):
         raise jwt.InvalidTokenError("verified token had no payload")
-    _store_verified_payload(payload, verified_claims=claims)
-    return payload
+    return payload, claims
 
 
 def _store_verified_payload(payload: dict[str, Any], *, verified_claims) -> None:
@@ -128,19 +144,31 @@ def set_selected_tenant_cookie(response, tenant_id: str) -> None:
 _FINALIZATION_TRUTHY = frozenset({"1", "true", "yes"})
 
 
-def try_finalize_shared_realm_session(redirect_url: str):
+@dataclass(frozen=True)
+class TenantFinalization:
+    """What finalizing a session onto one tenant decided. The login route
+    turns it into a response: a sign-in through ``outcome.reauthorize_tenant``
+    when present, otherwise a redirect that sets token cookies (when
+    ``outcome.tokens`` is present) and always sets ``m8flow_selected_tenant``."""
+
+    identifier: str
+    tenant_id: str
+    outcome: SwitchOutcome
+
+
+def try_finalize_shared_realm_session() -> TenantFinalization | None:
     """Finalize an already-authenticated shared-realm session onto one tenant.
 
     When ``tenant`` + ``tenant_finalization`` are present and the browser still
-    has a shared-realm access/id token, set ``m8flow_selected_tenant``, enrich
-    the active organization's groups from the auth provider (the token listing
-    orgs is not enough), sync local groups, and redirect to ``redirect_url``
-    without a second Keycloak round-trip.
+    has a shared-realm access/id token: check the user belongs to the tenant
+    (fresh from the directory; a token listing organizations is not enough),
+    provision the local user, sync tenant groups, and run the provider's
+    tenant switch through ``AuthService.switch_tenant``.
 
     Returns ``None`` to fall through to ordinary OIDC login when the session
     cannot be parsed or has no organization memberships.
     """
-    from flask import g, redirect, request
+    from flask import g, request
 
     flag = str(request.args.get("tenant_finalization") or "").strip().lower()
     if flag not in _FINALIZATION_TRUTHY:
@@ -154,9 +182,10 @@ def try_finalize_shared_realm_session(redirect_url: str):
         or (request.cookies.get("authentication_identifier") or "").strip()
     )
     from m8flow_backend.integrations.auth import get_auth_provider
-    from m8flow_backend.integrations.auth.base.models import IssuerRef
+    from m8flow_backend.integrations.auth.core import AuthService
 
-    default_issuer = get_auth_provider().default_issuer()
+    service = AuthService(get_auth_provider())
+    default_issuer = service.provider.default_issuer()
     if IssuerRef(value=identifier) != default_issuer:
         return None
     # Equal by the check above; use the configured value so request text never reaches a cookie.
@@ -167,34 +196,23 @@ def try_finalize_shared_realm_session(redirect_url: str):
         return None
 
     try:
-        decoded = decode_auth_token(session_token)
+        decoded, claims = _verify(session_token)
+        if claims is None:
+            # m8flow's own HS256 session token carries no typed claims; the
+            # provider maps it (test doubles do; a real IdP rejects it).
+            from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable, TokenInvalid
+
+            try:
+                claims = service.provider.verify_token(session_token)
+            except (TokenInvalid, ProviderUnavailable) as exc:
+                raise jwt.InvalidTokenError(str(exc)) from exc
     except jwt.PyJWTError:
         logger.warning(
             "tenant_finalization: unable to parse existing shared-realm session; falling back to standard login"
         )
         return None
-
-    claims = getattr(g, "verified_claims", None)
-    if not isinstance(claims, VerifiedClaims):
-        # decode_auth_token's Keycloak/OIDC branch already populates
-        # g.verified_claims as a side effect (see _store_verified_payload) --
-        # this is a defensive fallback for the rare case it didn't. Re-verify
-        # session_token through the port (never a direct adapter import,
-        # auth-provider-seam wayfinder map ticket 10) rather than hand-
-        # mapping the already-decoded payload; session_token is the exact
-        # token decode_auth_token just verified above, so this is a repeat
-        # of the same cryptographic check, not new trust.
-        from m8flow_backend.integrations.auth import get_auth_provider
-        from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable, TokenInvalid
-
-        try:
-            claims = get_auth_provider().verify_token(session_token)
-        except (TokenInvalid, ProviderUnavailable):
-            logger.warning(
-                "tenant_finalization: unable to parse existing shared-realm session; falling back to standard login"
-            )
-            return None
-        g.verified_claims = claims
+    g.decoded_token = decoded
+    g.verified_claims = claims
 
     from m8flow_backend.services.tenant_service import TenantService
 
@@ -203,10 +221,7 @@ def try_finalize_shared_realm_session(redirect_url: str):
         raise ApiError("tenant_not_found", "Tenant not found", 404)
     selected_tenant_id = str(tenant_info["tenant_id"])
 
-    directory_memberships = _directory_memberships_for_username(
-        claims.username
-        or (decoded.get("preferred_username") if isinstance(decoded.get("preferred_username"), str) else None)
-    )
+    directory_memberships = service.directory_memberships_best_effort(claims.username)
     memberships = directory_memberships or list(claims.memberships)
     if not memberships:
         logger.warning(
@@ -215,15 +230,8 @@ def try_finalize_shared_realm_session(redirect_url: str):
         return None
 
     if directory_memberships:
-        g.verified_claims = VerifiedClaims(
-            subject=claims.subject,
-            issuer=claims.issuer,
-            username=claims.username,
-            email=claims.email,
-            roles=claims.roles,
-            memberships=directory_memberships,
-            jwt_claims=claims.jwt_claims,
-        )
+        claims = replace(claims, memberships=directory_memberships)
+        g.verified_claims = claims
 
     from m8flow_backend.auth import resolve as _resolve
     from m8flow_backend.auth.canonicalize import DbTenantRepo
@@ -240,7 +248,7 @@ def try_finalize_shared_realm_session(redirect_url: str):
         )
 
     session: Session = g.db_session
-    username = claims.username or str(decoded.get("preferred_username") or claims.subject)
+    username = claims.username or claims.subject
     from sqlalchemy.exc import IntegrityError
 
     try:
@@ -274,102 +282,28 @@ def try_finalize_shared_realm_session(redirect_url: str):
     )
     session.flush()
 
-    # REAUTHORIZE providers (Auth0 Organizations) bind a token to one tenant:
-    # sign in again through that tenant, silently while the IdP session lives.
-    reauthorize = _reauthorize_for_tenant(
-        claims=claims,
-        identifier=identifier,
-        redirect_url=redirect_url,
-        tenant_ref=TenantRef(id=selected_tenant_id, alias=tenant_alias),
-    )
-    if reauthorize is not None:
-        set_selected_tenant_cookie(reauthorize, selected_tenant_id)
-        return reauthorize
-
-    # Option D (map ticket 08/10): make the Keycloak-minted token carry the
-    # target org's claims. Record the active org on the user (RealmInfoMapper
-    # reads m8flow_active_tenant), then re-mint via a plain refresh_token grant
-    # -- Keycloak re-runs the mapper against the freshly-written attribute
-    # (verified: no user-cache staleness). Silent, no org-scope, no re-login.
-    remint = _remint_active_tenant_token(
+    outcome = service.switch_tenant(
         username=str(username),
-        identifier=identifier,
         tenant_id=selected_tenant_id,
+        refresh_token=request.cookies.get("refresh_token"),
+        issuer=IssuerRef(value=identifier),
+        tenant_alias=tenant_alias,
+        token_tenant=claims.active_tenant_ref,
     )
-
-    from m8flow_backend.routes.session_cookies import set_token_cookies, token_set_as_dict
-    from m8flow_backend.routes.safe_redirect import safe_redirect_or_fallback
-
-    response = redirect(safe_redirect_or_fallback(redirect_url))
-    if remint is not None:
-        # New token set carries m8flow_tenant_* + organization.{alias} for the
-        # selected org; refresh rotation replaces the prior refresh token.
-        set_token_cookies(response, token_set_as_dict(remint), identifier=identifier)
-    # Cookie stays authoritative regardless of the re-mint outcome.
-    set_selected_tenant_cookie(response, selected_tenant_id)
-    return response
+    return TenantFinalization(identifier=identifier, tenant_id=selected_tenant_id, outcome=outcome)
 
 
-def _reauthorize_for_tenant(*, claims: VerifiedClaims, identifier: str, redirect_url: str, tenant_ref: TenantRef):
-    """For a ``REAUTHORIZE`` provider whose token is not yet for the target
-    tenant: a redirect that signs in again through that tenant. ``None`` for
-    every other provider, when the token already names the tenant, or when the
-    provider can't build the URL (the switch then stays cookie-only)."""
+def _request_tenant_hint() -> str:
+    """The tenant a request's user is provisioned and synced into: the
+    ``m8flow_selected_tenant`` cookie (authoritative), else the request's
+    tenant context, else the provider's default tenant."""
     from m8flow_backend.integrations.auth import get_auth_provider
-    from m8flow_backend.integrations.auth.base.errors import AuthProviderError
-    from m8flow_backend.integrations.auth.base.models import SwitchMode
-    from m8flow_backend.integrations.auth.core import AuthService
 
-    if AuthService(get_auth_provider()).switch_mode is not SwitchMode.REAUTHORIZE:
-        return None
-    active = claims.active_tenant_ref
-    wanted = {value for value in (tenant_ref.id, tenant_ref.alias) if value}
-    if active is not None and {value for value in (active.id, active.alias) if value} & wanted:
-        return None
-    from m8flow_backend.routes.login_controller import start_tenant_login
-
-    try:
-        return start_tenant_login(identifier=identifier, redirect_url=redirect_url, tenant_ref=tenant_ref)
-    except AuthProviderError:
-        logger.warning("tenant switch: re-authorization URL unavailable; cookie-only switch", exc_info=True)
-        return None
-
-
-def _remint_active_tenant_token(*, username: str, identifier: str, tenant_id: str):
-    """Make the session token carry the target tenant's claims. Returns the new
-    ``TokenSet`` or ``None``.
-
-    The flow itself (write active tenant, refresh; degrade gracefully) lives
-    in ``integrations.auth.core.AuthService.switch_tenant`` and follows the
-    provider's declared ``switch_mode``. Failure is non-fatal and leaves
-    session cookies untouched: the ``m8flow_selected_tenant`` cookie is
-    authoritative for active-tenant resolution.
-    """
-    from flask import request
-
-    from m8flow_backend.integrations.auth import get_auth_provider
-    from m8flow_backend.integrations.auth.base.errors import CapabilityNotSupported
-    from m8flow_backend.integrations.auth.core import AuthService
-
-    try:
-        outcome = AuthService(get_auth_provider()).switch_tenant(
-            username=username,
-            tenant_id=tenant_id,
-            refresh_token=request.cookies.get("refresh_token"),
-            issuer=IssuerRef(value=identifier),
-        )
-    except CapabilityNotSupported:
-        # A switch mode the host has not wired yet: fall back to cookie-only.
-        logger.warning("tenant switch: provider switch mode not wired; cookie-only switch for %s", username)
-        return None
-    return outcome.tokens
-
-
-def _directory_memberships_for_username(username: str | None) -> list[Membership]:
-    from m8flow_backend.integrations.auth import get_auth_provider
-    from m8flow_backend.integrations.auth.core import AuthService
-
-    return AuthService(get_auth_provider()).directory_memberships_best_effort(username)
+    return str(
+        request.cookies.get(SELECTED_TENANT_COOKIE_NAME)
+        or get_context_tenant_id()
+        or get_auth_provider().default_tenant_ref().alias
+    )
 
 
 def on_login_or_token_enrichment(
@@ -438,8 +372,6 @@ def install_auth_middleware(app: Flask) -> None:
         if user is None:
             from sqlalchemy.exc import IntegrityError
 
-            from m8flow_backend.integrations.auth import get_auth_provider
-
             # Typed VerifiedClaims is the contract (auth-provider-seam
             # wayfinder map, ticket 10): decode_auth_token's Keycloak/OIDC
             # branch always populates g.verified_claims, so a raw payload
@@ -457,11 +389,7 @@ def install_auth_middleware(app: Flask) -> None:
                 service = str(decoded.get("iss") or "local")
                 service_id = str(decoded.get("sub") or username)
                 email = decoded.get("email") if isinstance(decoded.get("email"), str) else None
-            tenant_id = (
-                request.cookies.get(SELECTED_TENANT_COOKIE_NAME)
-                or get_context_tenant_id()
-                or get_auth_provider().default_tenant_ref().alias
-            )
+            tenant_id = _request_tenant_hint()
             try:
                 user = on_login_or_token_enrichment(
                     session,
@@ -469,7 +397,7 @@ def install_auth_middleware(app: Flask) -> None:
                     service=service,
                     service_id=service_id,
                     email=email,
-                    active_tenant_id=str(tenant_id),
+                    active_tenant_id=tenant_id,
                 )
             except IntegrityError:
                 # Concurrent first-hit enrichment (e.g. React StrictMode double
@@ -483,20 +411,9 @@ def install_auth_middleware(app: Flask) -> None:
                 ).first()
                 if user is None:
                     return
-            sync_groups_from_token(session, user=user, decoded=decoded, tenant_id=str(tenant_id))
+            sync_groups_from_token(session, user=user, decoded=decoded, tenant_id=tenant_id)
         else:
-            from m8flow_backend.integrations.auth import get_auth_provider
-
-            sync_groups_from_token(
-                session,
-                user=user,
-                decoded=decoded,
-                tenant_id=str(
-                    request.cookies.get(SELECTED_TENANT_COOKIE_NAME)
-                    or get_context_tenant_id()
-                    or get_auth_provider().default_tenant_ref().alias
-                ),
-            )
+            sync_groups_from_token(session, user=user, decoded=decoded, tenant_id=_request_tenant_hint())
         g.user = user
         g.decoded_token = decoded
         # The exact token g.user was authenticated with, for anything that must act as

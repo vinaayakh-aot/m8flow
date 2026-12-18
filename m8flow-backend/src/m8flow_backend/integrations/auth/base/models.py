@@ -82,6 +82,24 @@ class TenantRef:
     alias: str | None = None
     name: str | None = None
 
+    def same_tenant_as(self, other: TenantRef) -> bool:
+        """Strict match: compare on the strongest identifier both refs carry
+        (id, then alias, then name). Two refs whose ids differ are different
+        tenants even when their aliases agree. Use it to find a membership for
+        a tenant both refs come from the same issuer for."""
+        for field_name in ("id", "alias", "name"):
+            left, right = getattr(self, field_name), getattr(other, field_name)
+            if left is not None and right is not None:
+                return left == right
+        return False
+
+    def shares_identifier_with(self, other: TenantRef) -> bool:
+        """Loose match: the refs share an id or an alias. Use it when the two
+        refs come from different sources (for example an IdP's tenant and an
+        m8flow tenant row) that may each carry only some identifiers."""
+        mine = {value for value in (self.id, self.alias) if value}
+        return bool(mine & {value for value in (other.id, other.alias) if value})
+
 
 @dataclass(frozen=True)
 class Membership:

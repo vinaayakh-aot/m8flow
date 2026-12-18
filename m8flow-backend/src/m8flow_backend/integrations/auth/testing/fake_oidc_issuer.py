@@ -2,10 +2,14 @@
 
 Serves discovery, JWKS, token (authorization_code + refresh_token), RFC 7662
 introspection and end-session, through drop-in ``get``/``post`` callables a
-test installs over ``requests.get``/``requests.post``. Tokens can be shaped
-like Auth0, Entra ID or Okta tokens, and signed with RS256 or ES256, so the
-generic ``oidc`` provider is exercised against non-Keycloak URL layouts and
-claim names without any network.
+test installs over ``requests.get``/``requests.post``. URLs can be laid out
+like Auth0, Entra ID, Okta or Keycloak, and tokens signed with RS256 or ES256,
+so any OIDC-engine provider is exercised without any network.
+
+Per-user claims come from ``claims_for(username)``, called every time a token
+is minted, so a refresh reflects state a test (or a fake admin API) changed
+since login. ``internal_base`` serves the same issuer at a second, back-channel
+base URL, as a containerized IdP does.
 
 Usage::
 
@@ -19,6 +23,7 @@ import base64
 import json
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import unquote
@@ -53,6 +58,9 @@ _PATHS = {
               "introspect": "oauth2/v2.0/introspect", "logout": "oauth2/v2.0/logout"},
     "okta": {"authorize": "v1/authorize", "token": "v1/token", "jwks": "v1/keys",
              "introspect": "v1/introspect", "logout": "v1/logout"},
+    "keycloak": {"authorize": "protocol/openid-connect/auth", "token": "protocol/openid-connect/token",
+                 "jwks": "protocol/openid-connect/certs", "introspect": "protocol/openid-connect/token/introspect",
+                 "logout": "protocol/openid-connect/logout"},
 }
 
 
@@ -72,6 +80,10 @@ class FakeOidcIssuer:
     client_assertion_key: Any = None
     #: Claims added to every user token (e.g. roles, org_id, tid, groups).
     extra_claims: dict[str, Any] = field(default_factory=dict)
+    #: Claims for one user, read at every mint (so refresh re-reads them).
+    claims_for: Callable[[str], dict[str, Any]] | None = None
+    #: A second base URL serving the same issuer (back-channel fetches).
+    internal_base: str | None = None
     discovery_issuer_override: str | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
 
@@ -135,6 +147,7 @@ class FakeOidcIssuer:
             "preferred_username": username,
             "email": f"{username}@example.test",
             **self.extra_claims,
+            **self._user_claims(username),
         }
         claims.update(overrides)
         return self.sign({k: v for k, v in claims.items() if v is not None})
@@ -155,9 +168,13 @@ class FakeOidcIssuer:
             "username": username,
             "preferred_username": username,
             **self.extra_claims,
+            **self._user_claims(username),
             **overrides,
         }
         return token
+
+    def _user_claims(self, username: str) -> dict[str, Any]:
+        return dict(self.claims_for(username)) if self.claims_for is not None else {}
 
     def revoke(self, token: str) -> None:
         self._revoked.add(token)
@@ -169,7 +186,12 @@ class FakeOidcIssuer:
 
     # --- HTTP ----------------------------------------------------------------
 
+    def _public(self, url: str) -> str:
+        internal = (self.internal_base or "").rstrip("/")
+        return self.base + url[len(internal):] if internal and url.startswith(internal + "/") else url
+
     def get(self, url: str, timeout: Any = None, **kwargs: Any) -> _Response:
+        url = self._public(url)
         self.calls.append({"method": "GET", "url": url})
         if url == self.discovery_url:
             return _Response(self.discovery_document())
@@ -178,6 +200,7 @@ class FakeOidcIssuer:
         return _Response({"error": "not_found"}, 404)
 
     def post(self, url: str, data: Any = None, headers: Any = None, timeout: Any = None, **kwargs: Any) -> _Response:
+        url = self._public(url)
         form = dict(data or {})
         headers = dict(headers or {})
         self.calls.append({"method": "POST", "url": url, "data": form, "headers": headers})

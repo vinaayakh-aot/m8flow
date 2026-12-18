@@ -118,9 +118,9 @@ def login() -> Response:
 
     from m8flow_backend.auth import try_finalize_shared_realm_session
 
-    finalized = try_finalize_shared_realm_session(redirect_url)
-    if finalized is not None:
-        return finalized
+    finalization = try_finalize_shared_realm_session()
+    if finalization is not None:
+        return _finalization_response(finalization, redirect_url=redirect_url)
 
     identifier = (
         (request.args.get("authentication_identifier") or "").strip()
@@ -132,11 +132,37 @@ def login() -> Response:
     return _start_login(identifier=identifier, redirect_url=redirect_url, prompt=prompt, restarted=False)
 
 
-def start_tenant_login(*, identifier: str, redirect_url: str, tenant_ref: TenantRef) -> Response:
-    """Sign in again through one tenant (``SwitchMode.REAUTHORIZE`` providers).
-    Raises the provider's ``AuthProviderError`` when it can't build the URL."""
-    return _start_login(identifier=identifier, redirect_url=redirect_url, prompt=None, restarted=False,
-                        tenant_ref=tenant_ref)
+def _finalization_response(finalization, *, redirect_url: str) -> Response:
+    """Turn a tenant finalization into the browser response. The
+    ``m8flow_selected_tenant`` cookie is set on every path: it is the
+    authoritative active tenant whatever the identity provider managed."""
+    from m8flow_backend.auth import set_selected_tenant_cookie
+    from m8flow_backend.integrations.auth.base.errors import AuthProviderError
+    from m8flow_backend.routes.session_cookies import set_token_cookies, token_set_as_dict
+
+    outcome = finalization.outcome
+    if outcome.reauthorize_tenant is not None:
+        # REAUTHORIZE providers (Auth0 Organizations) bind a token to one
+        # tenant: sign in again through it, silently while the IdP session lives.
+        try:
+            response = _start_login(
+                identifier=finalization.identifier,
+                redirect_url=redirect_url,
+                prompt=None,
+                restarted=False,
+                tenant_ref=outcome.reauthorize_tenant,
+            )
+        except AuthProviderError:
+            logger.warning("tenant switch: re-authorization URL unavailable; cookie-only switch", exc_info=True)
+        else:
+            set_selected_tenant_cookie(response, finalization.tenant_id)
+            return response
+
+    response = redirect(safe_redirect_or_fallback(redirect_url))
+    if outcome.tokens is not None:
+        set_token_cookies(response, token_set_as_dict(outcome.tokens), identifier=finalization.identifier)
+    set_selected_tenant_cookie(response, finalization.tenant_id)
+    return response
 
 
 def _start_login(
@@ -316,14 +342,13 @@ def _clear_active_tenant_best_effort(id_token: str | None) -> None:
     logout must still succeed even if this fails."""
     if not id_token:
         return
-    from m8flow_backend.auth import decode_auth_token
+    from m8flow_backend.auth import session_username
 
     try:
-        payload = decode_auth_token(id_token)
-        username = payload.get("preferred_username")
+        username = session_username(id_token)
         if username:
             from m8flow_backend.integrations.auth.core import AuthService
 
-            AuthService(get_auth_provider()).end_session(username=str(username))
+            AuthService(get_auth_provider()).end_session(username=username)
     except Exception:
         logger.warning("logout: unable to clear active-tenant attribute", exc_info=True)

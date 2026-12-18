@@ -23,7 +23,8 @@ from m8flow_backend.integrations.auth.base.models import (
     VerifiedClaims,
 )
 from m8flow_backend.integrations.auth.base.oidc import OidcAuthProvider
-from m8flow_backend.integrations.auth.core.contract import contract_claims_enabled, parse_contract_claim
+from m8flow_backend.integrations.auth.base.roles import normalize_tenant_role_names
+from m8flow_backend.integrations.auth.core.contract import apply_contract_claim, contract_claims_enabled
 from m8flow_backend.integrations.auth.keycloak import directory, groups, tenants
 from m8flow_backend.integrations.auth.keycloak.settings import (
     KeycloakSettings,
@@ -42,16 +43,6 @@ from m8flow_backend.integrations.auth.keycloak.claims import (
 )
 from m8flow_backend.integrations.auth.keycloak.oidc import oidc_client
 from m8flow_backend.integrations.auth.keycloak.provisioning import KeycloakProvisioning
-
-
-def _same_tenant(a: TenantRef, b: TenantRef) -> bool:
-    """Compare on the strongest identifier both refs carry (id, then alias,
-    then name); a contract's ``active_tenant`` may repeat only some fields."""
-    for field_name in ("id", "alias", "name"):
-        left, right = getattr(a, field_name), getattr(b, field_name)
-        if left is not None and right is not None:
-            return left == right
-    return False
 
 
 class KeycloakAuthProvider(OidcAuthProvider):
@@ -81,36 +72,17 @@ class KeycloakAuthProvider(OidcAuthProvider):
         domain = self.trust_domain(claims)
         claims = replace(claims, issuer_key=extract_realm_from_issuer(claims.issuer), trust_domain=domain)
         if contract_claims_enabled():
-            claims = self._apply_contract_claim(claims, payload, domain)
+            # Opt-in: the m8flow contract claim replaces the legacy
+            # ``organization`` parsing. Top-level realm roles keep their
+            # legacy translation; the organization's group roles don't.
+            claims = apply_contract_claim(
+                claims,
+                payload,
+                trust_domain=domain,
+                issuer_key=claims.issuer_key,
+                top_level_roles=verified_claims_from_payload({**payload, "organization": None}).roles,
+            )
         return claims
-
-    @staticmethod
-    def _apply_contract_claim(claims: VerifiedClaims, payload: dict[str, Any], domain: TrustDomain) -> VerifiedClaims:
-        """Opt-in (``M8FLOW_AUTH_CONTRACT_CLAIMS``): when the token carries the
-        m8flow contract claim, it replaces the legacy ``organization`` parsing
-        for memberships, the active tenant and completeness. Top-level realm
-        roles keep their legacy translation.
-
-        Only the active tenant's roles join the flat ``roles`` list: a contract
-        claim can list every tenant, and group sync applies ``roles`` to the
-        active tenant, so merging all of them would leak tenant A's roles into
-        tenant B. No resolved active tenant means no tenant roles."""
-        contract = parse_contract_claim(payload, trust_domain=domain, issuer_key=claims.issuer_key)
-        if contract is None:
-            return claims
-        top_level = verified_claims_from_payload({**payload, "organization": None}).roles
-        active = contract.active_tenant_ref
-        active_roles = [
-            r for m in contract.memberships if active is not None and _same_tenant(m.tenant_ref, active) for r in m.roles
-        ]
-        roles = list(dict.fromkeys([*top_level, *active_roles, *sorted(contract.platform_roles)]))
-        return replace(
-            claims,
-            roles=roles,
-            memberships=contract.memberships,
-            memberships_complete=contract.memberships_complete,
-            active_tenant_ref=contract.active_tenant_ref,
-        )
 
     def get_user(self, *, username: str, issuer: IssuerRef) -> User:
         representation = directory.fetch_user_representation(issuer.value, username)
@@ -166,45 +138,22 @@ class KeycloakAuthProvider(OidcAuthProvider):
         # Shared realm, master realm and M8FLOW_KEYCLOAK_TRUSTED_REALMS (the strict-mode trust list).
         return tuple(IssuerRef(value=realm) for realm in sorted(trusted_realm_names()))
 
-    def authorization_endpoint_url(self, issuer: IssuerRef) -> str:
-        return self._oidc.authorization_endpoint(issuer.value)
-
     def default_issuer_claim(self) -> str:
         # The public issuer user tokens carry, not the back-channel URL used to reach
         # Keycloak from inside the network; local user rows are keyed on it.
         return f"{keycloak_public_issuer_base().rstrip('/')}/realms/{shared_realm_name().strip()}"
 
-    def is_master_issuer(self, claims: VerifiedClaims) -> bool:
-        # The verified ``iss`` only. Realm-name claims inside the token are
-        # mapper output a realm admin controls, so they never decide PLATFORM.
-        return extract_realm_from_issuer(claims.issuer) == master_realm_name()
-
     def trust_domain(self, claims: VerifiedClaims) -> TrustDomain:
-        """Master realm issuer -> PLATFORM, exactly as
-        ``is_master_issuer`` decides; the shared realm -> SHARED; any other
-        realm -> TENANT (a realm-per-tenant spoke realm)."""
-        if self.is_master_issuer(claims):
-            return TrustDomain.PLATFORM
+        """Master realm issuer -> PLATFORM; the shared realm -> SHARED; any
+        other realm -> TENANT (a realm-per-tenant spoke realm). Decided by the
+        verified ``iss`` only: realm-name claims inside the token are mapper
+        output a realm admin controls, so they never decide PLATFORM."""
         issuer_realm = extract_realm_from_issuer(claims.issuer)
+        if issuer_realm == master_realm_name():
+            return TrustDomain.PLATFORM
         if issuer_realm is None or issuer_realm == shared_realm_name():
             return TrustDomain.SHARED
         return TrustDomain.TENANT
-
-    @property
-    def user_admin(self) -> SupportsDirectoryAdmin:
-        return _KeycloakDirectoryAdmin()
-
-    @property
-    def tenant_admin(self) -> SupportsDirectoryAdmin:
-        return _KeycloakDirectoryAdmin()
-
-    @property
-    def group_admin(self) -> SupportsDirectoryAdmin:
-        return _KeycloakDirectoryAdmin()
-
-    @property
-    def role_admin(self) -> SupportsDirectoryAdmin:
-        return _KeycloakDirectoryAdmin()
 
     @property
     def directory_admin(self) -> SupportsDirectoryAdmin:
@@ -274,7 +223,7 @@ class _KeycloakDirectoryAdmin(SupportsDirectoryAdmin):
 
     def assign_roles(self, *, username: str, tenant_ref: TenantRef, roles: list[str]) -> Membership:
         groups.assign_roles(username=username, tenant_ref=tenant_ref, roles=roles)
-        return Membership(tenant_ref=tenant_ref, roles=list(roles), groups=[])
+        return Membership(tenant_ref=tenant_ref, roles=list(normalize_tenant_role_names(roles)))
 
     def remove_roles(self, *, username: str, tenant_ref: TenantRef, roles: list[str]) -> None:
         groups.remove_roles(username=username, tenant_ref=tenant_ref, roles=roles)

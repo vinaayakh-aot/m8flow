@@ -200,18 +200,18 @@ built-in Keycloak provider's behaviour; override them when your IdP differs:
 
 | Hook | Default | Override it to... |
 |---|---|---|
-| `scopes()` | `openid email profile` | request more scopes, such as `offline_access` for refresh tokens. |
+| `scopes(realm)` | `openid email profile` | request more scopes, such as `offline_access` for refresh tokens. |
 | `extra_authorize_params(realm)` | none | add sign-in parameters, such as Auth0's `audience` and `organization`. |
 | `client_id_for(realm)` | `client_id()` | use a different client per issuer. |
-| `client_auth_headers()` | none | send credentials in a header, such as `Authorization: Basic` for `client_secret_basic`. |
-| `client_auth_for(realm)` | `(client_auth_params(), client_auth_headers())` | choose the client authentication method per issuer, or use `private_key_jwt`. |
+| `client_auth_for(realm)` | `(client_auth_params(), {})` | choose the client authentication method per issuer: an `Authorization: Basic` header for `client_secret_basic`, or `private_key_jwt`. |
+| `logout_params(realm)` | none | add logout parameters, such as `client_id`. Return `""` from `logout_endpoint` when the issuer has no end-session endpoint, and logout is local only. |
 | `supported_algorithms(realm)` | `RS256` only | accept other asymmetric algorithms, such as `ES256`. Never `none` or `HS*`. |
 | `leeway_seconds(realm)` | `0` | tolerate clock difference when checking `exp`, `iat`, and `nbf`. |
 | `signing_key(jwks, kid, alg)` | first RSA key matching `kid` | filter keys on `use` and `alg`, or support EC and OKP keys. |
-| `untrusted_issuer_message` | `Token issuer is not a configured Keycloak realm` | name your IdP in the `TokenInvalid` message for an untrusted issuer. |
+| `untrusted_issuer_message` | `Token issuer is not trusted` | name your IdP in the `TokenInvalid` message for an untrusted issuer. |
 
 The generic provider's client, `oidc/client.py::GenericOidcClient`, overrides
-all of them and is a worked example of discovery-sourced endpoints, a
+most of them and is a worked example of discovery-sourced endpoints, a
 required audience, ID-token refusal, and key filtering.
 
 Note the trust rules: this example is stricter than the built-in provider's
@@ -395,11 +395,9 @@ class ExampleKeycloakOrgsProvider(OidcAuthProvider):
         return SwitchMode.REMINT                     # attribute write + refresh
 
     def trust_domain(self, claims: VerifiedClaims) -> TrustDomain:
+        # The one trust fact; is_master_issuer derives from it.
         realm = self._client.realm_from_issuer(claims.issuer)
         return TrustDomain.PLATFORM if realm == self._s.master_realm else TrustDomain.SHARED
-
-    def is_master_issuer(self, claims: VerifiedClaims) -> bool:
-        return self.trust_domain(claims) is TrustDomain.PLATFORM
 
     # --- verification ------------------------------------------------------
     def map_claims(self, payload: dict[str, Any]) -> VerifiedClaims:
@@ -442,17 +440,15 @@ class ExampleKeycloakOrgsProvider(OidcAuthProvider):
     def default_tenant_ref(self) -> TenantRef:
         return TenantRef(alias=self._s.default_org_alias, name=self._s.default_org_alias)
 
-    def authorization_endpoint_url(self, issuer: IssuerRef) -> str:
-        return self._client.authorization_endpoint(issuer.value)
-
     def default_issuer_claim(self) -> str:
         return f"{self._s.public_base}/realms/{self._s.shared_realm}"
 ```
 
 What you got for free, without writing it:
 
-- Login, code exchange, refresh, logout URLs, JWKS caching and signature
-  checks (`OidcAuthProvider`, `OidcClient`).
+- Login, code exchange, refresh, logout URLs, JWKS caching, signature
+  checks and `authorization_endpoint_url` (`OidcAuthProvider`, `OidcClient`).
+- `is_master_issuer`, derived from `trust_domain`.
 - The trust policy: `OidcAuthProvider.verify_token` passes every mapped token
   through `base/trust.py::enforce_trust_policy`, which drops `super-admin`
   unless the issuer's trust domain is `PLATFORM`.
@@ -471,8 +467,21 @@ the capability accessors `user_admin`, `tenant_admin`, `group_admin`,
 `role_admin`, `directory_admin` and `provisioning`. By default they raise
 `CapabilityNotSupported`, and `AuthService.capabilities()` reports them as
 `false`. To support them, return an object implementing the matching interface
-from `base/capabilities.py`. The built-in `keycloak/provider.py::_KeycloakDirectoryAdmin`
+from `base/capabilities.py`. A full directory overrides only `directory_admin`
+(a `SupportsDirectoryAdmin`): the four narrow accessors default to it. The built-in `keycloak/provider.py::_KeycloakDirectoryAdmin`
 implements all of them over the Organizations Admin API.
+
+To test a directory, subclass
+`integrations/auth/testing/conformance.py::DirectoryAdminConformance` and
+supply `directory()` and `seed_user(username)`. It checks the rules every
+directory shares: a new tenant has the default groups, a role is granted
+through its default group, and an unknown user has no memberships.
+`test_auth0_provider.py::TestAuth0DirectoryConformance` is an example.
+
+With `user_admin`, `tenant_admin` and `group_admin` in place, the seed script
+`m8flow-backend/bin/seed_identity.py` also works for your provider. It creates
+the default tenant and the default users (`admin`, `editor`, ...) through these
+interfaces, so a new provider needs no seed of its own.
 
 ## The shortcut: emit the contract claim
 
@@ -557,10 +566,10 @@ class ExampleKeycloakRealmPerTenantProvider(ExampleKeycloakOrgsProvider):
 `issuer_is_allowed` must also accept a tenant realm only if a tenant row with
 that alias exists.
 
-**Not yet supported by the host:** `REAUTHORIZE` and `REAUTHENTICATE` are
-declared, but `AuthService.switch_tenant` raises `CapabilityNotSupported` for
-them until `/v1.0/login` and `/v1.0/login_return` handle the redirect (and set
-`m8flow_selected_tenant` only after the new token arrives). A realm-per-tenant
+**Not yet supported by the host:** `REAUTHENTICATE` is declared, but
+`AuthService.switch_tenant` degrades it to a cookie-only switch until
+`/v1.0/login` and `/v1.0/login_return` handle the redirect to another issuer.
+`REAUTHORIZE` is supported: implement `build_tenant_login_url`. A realm-per-tenant
 provider also needs a pre-login tenant picker in the designer, and gives one
 person a separate local user per realm. Plan these as product work, not only a
 provider.
@@ -648,13 +657,20 @@ class TestExampleKeycloakConformance(AuthProviderConformance):
 ```
 
 `tests/unit/m8flow_backend/integrations/auth/test_keycloak_conformance.py`
-has a complete fake Keycloak server (`_FakeKeycloakServer`) you can copy.
+runs the suite for Keycloak on the same fake issuer described below, with a
+small fake for the one Admin API call that switching tenant needs.
 
-For a provider built on standard OIDC, use
-`integrations/auth/testing/fake_oidc_issuer.py::FakeOidcIssuer` instead. It
+For a provider built on standard OIDC, subclass
+`integrations/auth/testing/conformance.py::OidcIssuerConformance` instead. It
+runs against `integrations/auth/testing/fake_oidc_issuer.py::FakeOidcIssuer`
+and supplies the bad-signature, expired, wrong-issuer and IdP-unavailable
+hooks; you set `self.fake` and `self.provider` and write
+`access_token_with_multiple_memberships`. The fake issuer
 serves discovery, JWKS, the token endpoint, RFC 7662 introspection, and
-end-session without any network, with Okta-, Auth0-, or Entra-shaped URLs
-and `RS256` or `ES256` keys:
+end-session without any network, with Okta-, Auth0-, Entra- or
+Keycloak-shaped URLs and `RS256` or `ES256` keys. `claims_for(username)` adds
+per-user claims at every mint, so a refresh reflects state changed since
+login, and `internal_base` serves the issuer at a second back-channel URL:
 
 ```python
 issuer = FakeOidcIssuer("https://acme.okta.example/oauth2/default", shape="okta")
@@ -667,7 +683,7 @@ token = issuer.access_token("editor", roles=["editor"])  # extra claims as keywo
 
 `tests/unit/m8flow_backend/integrations/auth/test_oidc_conformance.py` runs
 the conformance suite for the generic `oidc` provider this way and is the
-shortest complete example.
+shortest complete example; `test_auth0_provider.py` adds a directory.
 
 ### Golden claim tests
 
@@ -698,7 +714,7 @@ RBAC bugs.
 - [ ] `trust_domain` comes from your configuration; `PLATFORM` only for the platform issuer.
 - [ ] Only neutral role names leave `map_claims`.
 - [ ] `roles_complete` / `memberships_complete` are `True` only when really complete.
-- [ ] `list_memberships` returns every tenant with roles and lane groups, and raises (never returns `[]`) when the IdP is unavailable.
+- [ ] `list_memberships` returns every tenant with roles and lane groups, returns `[]` for an unknown user, and raises (never returns `[]`) when the IdP is unavailable.
 - [ ] `switch_mode` matches how your IdP re-scopes a token.
 - [ ] Only `base.errors` exceptions escape the provider.
 - [ ] Your package imports no other adapter (`test_auth_layering.py` passes).
