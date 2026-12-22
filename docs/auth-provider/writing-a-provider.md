@@ -9,6 +9,10 @@ environment variables only: endpoints come from discovery, and claim
 locations and role names are mapped by configuration. See
 [Configure an OpenID Connect identity provider](../how-to/configure-an-oidc-identity-provider.md).
 
+The [overview](./overview.md#connect-your-own-identity-provider) compares the
+four ways to connect an IdP, from configuration only to a full provider, with
+an example of each.
+
 Write a provider when configuration isn't enough, for example when you need
 the tenant administration pages (a directory and admin API at the IdP), a
 tenant switch that re-issues tokens, or a token format the claim mapping
@@ -34,8 +38,8 @@ covers the realm-per-tenant variant.
 
 Paths are relative to `m8flow-backend/src/m8flow_backend/`.
 
-> Read [How it works](./how-it-works.md) and [JWT token shape](./jwt-token-shape.md)
-> first. They define the terms used here.
+Read [How it works](./how-it-works.md) and [JWT token shape](./jwt-token-shape.md)
+first. They define the terms used here.
 
 ## Answer four questions first
 
@@ -94,7 +98,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ExampleKeycloakSettings:
-    internal_base: str          # back-channel URL, e.g. http://keycloak:8080
+    internal_base: str          # back-channel URL, for example http://keycloak:8080
     public_base: str            # must match the "iss" Keycloak puts in tokens
     shared_realm: str
     master_realm: str
@@ -676,7 +680,7 @@ class TestExampleKeycloakConformance(AuthProviderConformance):
 ```
 
 `tests/unit/m8flow_backend/integrations/auth/test_keycloak_conformance.py`
-runs the suite for Keycloak on the same fake issuer described below, with a
+runs the suite for Keycloak on the same fake issuer as `OidcIssuerConformance`, with a
 small fake for the one Admin API call that switching tenant needs.
 
 For a provider built on standard OIDC, subclass
@@ -729,7 +733,9 @@ RBAC bugs.
 
 ## Checklist
 
-- [ ] Issuers are an explicit allow-list, checked before any key fetch.
+Before you ship the provider, confirm each item:
+
+- [ ] Issuers are an explicit allowlist, checked before any key fetch.
 - [ ] `trust_domain` comes from your configuration; `PLATFORM` only for the platform issuer.
 - [ ] Only neutral role names leave `map_claims`.
 - [ ] `roles_complete` / `memberships_complete` are `True` only when really complete.
@@ -743,6 +749,7 @@ RBAC bugs.
 
 ## Related pages
 
+- [Auth provider overview](./overview.md)
 - [How the auth provider works](./how-it-works.md)
 - [JWT token shape](./jwt-token-shape.md)
 - [Configure an OpenID Connect identity provider](../how-to/configure-an-oidc-identity-provider.md)

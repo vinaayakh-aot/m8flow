@@ -142,6 +142,8 @@ you turn them on.
 
 ## Checking a setup
 
+To check a setup, follow these steps:
+
 1. Sign in as a non-admin user (for example `editor`) and decode the access
    token (for example with `jwt.io` on a non-production token). Check the
    claims against [JWT token shape](./jwt-token-shape.md#a-real-shared-realm-token).
@@ -156,5 +158,6 @@ you turn them on.
 
 ## Related pages
 
+- [Auth provider overview](./overview.md)
 - [JWT token shape](./jwt-token-shape.md)
 - [Write an auth provider](./writing-a-provider.md)

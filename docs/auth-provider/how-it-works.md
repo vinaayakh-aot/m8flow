@@ -60,8 +60,8 @@ TenantRef(id: str | None, alias: str | None, name: str | None)
 
 Membership(
     tenant_ref: TenantRef,
-    roles: list[str],              # neutral role names, e.g. "editor"
-    groups: list[str],             # directory group leaf names, e.g. "Designers" (BPMN lanes)
+    roles: list[str],              # neutral role names, for example "editor"
+    groups: list[str],             # directory group leaf names, for example "Designers" (BPMN lanes)
     roles_complete: bool = False,  # issuer asserts roles+groups are complete for this tenant
 )
 
@@ -102,7 +102,7 @@ sequenceDiagram
     M->>M: tenant = m8flow_selected_tenant cookie, else context, else default_tenant_ref().alias
     M->>S: resolve active membership (enrich from directory if thin)
     S->>P: list_memberships(username)  (only when needed)
-    M->>DB: sync tenant-qualified groups, e.g. "t1:editor", plus lane groups
+    M->>DB: sync tenant-qualified groups, for example "t1:editor", plus lane groups
     B->>BIND: (same request) bind tenant
     BIND->>BIND: cookie if it matches claims, else token tenant, else header, else cookie fallback, else fail closed
     BIND->>DB: SET RLS tenant
@@ -265,6 +265,7 @@ The tenant switcher's list of tenants still comes from
 
 ## Related pages
 
+- [Auth provider overview](./overview.md)
 - [JWT token shape](./jwt-token-shape.md)
 - [Write an auth provider](./writing-a-provider.md)
 - [About multi-tenancy and access control](../explanation/multi-tenancy-and-access.md)

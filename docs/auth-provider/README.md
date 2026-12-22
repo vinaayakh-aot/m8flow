@@ -2,15 +2,24 @@
 
 m8flow does not authenticate users itself. It delegates sign-in to an external
 OpenID Connect identity provider (IdP) and talks to it only through one
-pluggable seam, the **auth provider**. Keycloak is the default provider; the built-in `oidc` provider connects other
-OpenID Connect identity providers by configuration, and the built-in `auth0` provider uses Auth0 Organizations as
-tenants, with tenant administration.
+pluggable seam, the **auth provider**. The provider turns your IdP's tokens and
+APIs into neutral types, so connecting a new IdP never changes host code.
 
-This folder explains how that seam works and how to extend it.
+m8flow ships three providers:
+
+- `keycloak`, the default, with Keycloak Organizations as tenants.
+- `oidc`, which connects any standard OpenID Connect IdP by configuration only.
+- `auth0`, with Auth0 Organizations as tenants and tenant administration.
+
+New to the seam? Start with the [Auth provider overview](./overview.md). It
+shows what the provider exposes and the four ways to connect your own IdP,
+each with an example.
+
+Each page covers one part of the seam:
 
 | Document | Read it when you want to... |
 |---|---|
-| [Auth provider overview](./overview.md) | get the whole picture on one page: what the provider is, what it exposes, what your IdP needs, and how to connect your own |
+| [Auth provider overview](./overview.md) | get the whole picture on one page: what the provider exposes, what your IdP needs, and the four ways to connect your own, with examples |
 | [How it works](./how-it-works.md) | understand the architecture, the request lifecycle, login, tenant switching and logout |
 | [Identity provider prerequisites](./prerequisites.md) | know what an IdP must provide, and how Keycloak must be configured |
 | [JWT token shape](./jwt-token-shape.md) | see exactly which token claims m8flow reads, with examples |
@@ -41,6 +50,7 @@ All paths are relative to `m8flow-backend/src/m8flow_backend/`.
 | `integrations/auth/core/` | Provider-agnostic flows: `AuthService`, switch modes, the membership-authority rule, the opt-in membership cache, and the m8flow claim contract. |
 | `integrations/auth/keycloak/` | The Keycloak provider. Only code inside `integrations/auth/` may import it (enforced by ruff `TID251`). |
 | `integrations/auth/oidc/` | The generic OpenID Connect provider (`M8FLOW_AUTH_PROVIDER=oidc`), configured by environment variables only. |
+| `integrations/auth/auth0/` | The Auth0 provider (`M8FLOW_AUTH_PROVIDER=auth0`), built on the `oidc` provider, plus its post-login Action. |
 | `integrations/auth/testing/` | The provider conformance suite and an in-memory reference provider. |
 | `integrations/auth/factory.py` | Picks the active provider from `M8FLOW_AUTH_PROVIDER`. |
 | `auth/` | Host side: token decoding, request authentication middleware, tenant binding (`bind.py`), active-tenant selection (`resolve.py`). |

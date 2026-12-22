@@ -250,5 +250,6 @@ recommended path: see [Write an auth provider](./writing-a-provider.md#the-short
 
 ## Related pages
 
+- [Auth provider overview](./overview.md)
 - [How the auth provider works](./how-it-works.md)
 - [Identity provider prerequisites](./prerequisites.md)
