@@ -67,22 +67,30 @@ stops the provider from loading, and the error names the setting.
 | `M8FLOW_OIDC_TRUST_DOMAIN` | `shared` | What kind of issuer this is: `shared` (one issuer for many tenants), `tenant` (the issuer is one tenant), or `platform` (platform administrators). |
 | `M8FLOW_OIDC_SCOPES` | `openid email profile` | Scopes requested at sign-in, separated by commas or spaces. |
 | `M8FLOW_OIDC_AUTHORIZE_PARAMS` | empty | Extra sign-in request parameters, as a query string, for example `audience=https://api.example.com&organization=org_123`. |
+| `M8FLOW_OIDC_REQUEST_OFFLINE_ACCESS` | `true` | Add the `offline_access` scope when the discovery document lists it in `scopes_supported`, so Okta, Entra ID, and Auth0 return a refresh token. `openid` is always requested. |
+| `M8FLOW_OIDC_INTERNAL_BASE_URL` | empty | The origin the backend uses for back-channel calls (token, JWKS, introspection, userinfo, revocation) when the IdP's public origin isn't reachable from the backend, for example `http://authentik:9000` in Docker Compose. Browser redirects still use the public URLs. |
+| `M8FLOW_AUTH_REDIRECT_URI` | `<backend origin>/v1.0/login_return` | The sign-in callback URL sent to the IdP. Set it when the backend runs behind a proxy that changes the host or scheme, so it matches the redirect URI registered at the IdP exactly. |
 
 ### Token checks
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `M8FLOW_OIDC_AUDIENCES` | the client ID | Accepted access-token `aud` values, comma-separated. |
-| `M8FLOW_OIDC_TOKEN_VALIDATION` | `jwt` | `jwt` checks the token signature locally. `introspection` asks the IdP's RFC 7662 introspection endpoint. |
+| `M8FLOW_OIDC_TOKEN_VALIDATION` | `jwt` | `jwt` checks the token signature locally. `introspection` asks the IdP's RFC 7662 introspection endpoint. `userinfo` checks an opaque token at `M8FLOW_OIDC_TOKENINFO_ENDPOINT` and reads the user from the userinfo endpoint; see [Opaque access tokens](#opaque-access-tokens). |
+| `M8FLOW_OIDC_TOKENINFO_ENDPOINT` | empty | For `userinfo` validation: a URL that returns the token's `aud` or `azp` when called with `?access_token=`. Required for `userinfo`. |
+| `M8FLOW_OIDC_ACCEPT_CLIENT_ID_CLAIM` | `false` | Accept a JWT access token that has no `aud` when its `client_id` claim is the configured client ID, as Amazon Cognito issues them. |
+| `M8FLOW_OIDC_USERINFO_ENRICHMENT` | `false` | When an access token has no username or email claim, read them from the userinfo endpoint (cached for 5 minutes per user). Auth0, Okta, and Entra ID access tokens often omit them. |
+| `M8FLOW_OIDC_JWKS_REFETCH_COOLDOWN_SECONDS` | `30` | A token with an unknown key ID makes the backend fetch the JWKS again at most once in this time. |
 | `M8FLOW_OIDC_ALGORITHMS` | from discovery | Accepted signing algorithms, comma-separated. Allowed values: `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `EdDSA`. When unset, m8flow uses the algorithms in the discovery document's `id_token_signing_alg_values_supported` that are on this list, or `RS256`. |
 | `M8FLOW_OIDC_LEEWAY_SECONDS` | `60` | Allowed clock difference, in seconds, when checking `exp`, `iat`, and `nbf`. |
 | `M8FLOW_OIDC_INTROSPECTION_CACHE_SECONDS` | `30` | How long an introspection result is reused. Never longer than the token's own expiry. |
+| `M8FLOW_OIDC_END_SESSION_ENDPOINT` | empty | The IdP's sign-out URL, used when its discovery document has no `end_session_endpoint`. Without either, signing out of m8flow leaves the IdP session open. The `auth0` provider defaults it to `<issuer>/oidc/logout`. |
 
 ### Client credentials
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `M8FLOW_OIDC_CLIENT_AUTH` | from discovery | How the backend authenticates to the token endpoint: `client_secret_basic`, `client_secret_post`, or `private_key_jwt`. |
+| `M8FLOW_OIDC_CLIENT_AUTH` | from discovery | How the backend authenticates to the token endpoint: `client_secret_basic`, `client_secret_post`, `private_key_jwt`, or `none` (a public client, which sends only `client_id` and relies on PKCE). With no secret and no private key, `none` is used. |
 | `M8FLOW_OIDC_PRIVATE_KEY_PATH` | empty | Path to a PEM private key (RSA or EC). Required for `private_key_jwt`. |
 | `M8FLOW_OIDC_PRIVATE_KEY_ID` | empty | The key ID (`kid`) the IdP knows the key by. Sent in the client assertion header. |
 
@@ -95,7 +103,8 @@ stops the provider from loading, and the error names the setting.
 | `M8FLOW_OIDC_PLATFORM_CLIENT_ID` | `M8FLOW_OIDC_CLIENT_ID` | Client ID at the platform issuer. |
 | `M8FLOW_OIDC_PLATFORM_CLIENT_SECRET` | `M8FLOW_OIDC_CLIENT_SECRET` | Client secret at the platform issuer. |
 | `M8FLOW_OIDC_PLATFORM_DISCOVERY_URL` | `<platform-issuer>/.well-known/openid-configuration` | Override the platform discovery URL. |
-| `M8FLOW_OIDC_PLATFORM_AUTHORIZE_PARAMS` | empty | Extra sign-in parameters for the platform issuer. |
+| `M8FLOW_OIDC_PLATFORM_AUTHORIZE_PARAMS` | empty | Extra sign-in parameters for the platform issuer. The `auth0` provider defaults it to the main issuer's `audience=`. |
+| `M8FLOW_OIDC_PLATFORM_END_SESSION_ENDPOINT` | empty | `M8FLOW_OIDC_END_SESSION_ENDPOINT` for the platform issuer. |
 
 The platform issuer shares the audiences, scopes, token validation,
 algorithms, leeway, and client authentication settings of the main issuer.
@@ -114,6 +123,10 @@ algorithms, leeway, and client authentication settings of the main issuer.
 | `M8FLOW_OIDC_ROLE_MAP` | empty | IdP role or group names to m8flow roles, as `IdPName=m8flow-role` pairs separated by commas or semicolons. See [Map roles](#map-roles). |
 | `M8FLOW_OIDC_DEFAULT_TENANT` | `m8flow` | The tenant users work in when the token names none. |
 | `M8FLOW_OIDC_DEFAULT_TENANT_NAME` | `M8FLOW_OIDC_DEFAULT_TENANT` | The display name of the default tenant. |
+| `M8FLOW_OIDC_PROVISION_TENANTS` | `false` | Create the m8flow tenant the first time a user selects a tenant their verified token names (for example an Entra directory ID or an Auth0 organization). Only tenants the token itself lists are created. Platform-issuer tokens never create tenants. |
+
+When a token sets `email_verified` to `false`, m8flow ignores its email: the
+email is not stored, and it is not used as the username.
 
 Claim names can be dotted paths, such as `realm_access.roles`. A claim name
 that itself contains dots, such as the namespaced Auth0 claim
@@ -128,7 +141,10 @@ still apply. Each object takes these keys: `key`, `issuer`, `client_id`
 (required), `client_secret`, `client_auth`, `private_key_path`,
 `private_key_id`, `audiences`, `scopes`, `authorize_params`,
 `token_validation`, `trust_domain`, `discovery_url`, `allowed_tenants`,
-`algorithms`, `leeway_seconds`, and `introspection_cache_seconds`. For
+`algorithms`, `leeway_seconds`, `introspection_cache_seconds`,
+`internal_base_url`, `accept_client_id_claim`, `request_offline_access`,
+`userinfo_enrichment`, `tokeninfo_endpoint`, `provision_tenants`, and
+`jwks_refetch_cooldown_seconds`. For
 example:
 
 ```bash
@@ -325,6 +341,19 @@ setting or until the token expires, whichever is sooner. A token revoked at
 the IdP can stay usable for up to the cache time. Set it to `0` to call the
 IdP on every request.
 
+An IdP without introspection, such as Google, can be checked through
+userinfo instead. Userinfo alone can't tell which application a token was
+issued to, so m8flow first asks a token-info endpoint for the token's
+audience and accepts the token only if it names m8flow's client:
+
+```bash
+M8FLOW_OIDC_TOKEN_VALIDATION=userinfo
+M8FLOW_OIDC_TOKENINFO_ENDPOINT=https://oauth2.googleapis.com/tokeninfo
+M8FLOW_OIDC_CLAIM_PRESET=google
+```
+
+Results are cached like introspection results.
+
 ## Client authentication
 
 When `M8FLOW_OIDC_CLIENT_AUTH` is unset, the backend reads
@@ -343,6 +372,28 @@ M8FLOW_OIDC_PRIVATE_KEY_PATH=/run/secrets/m8flow-oidc-key.pem
 M8FLOW_OIDC_PRIVATE_KEY_ID=<key-id>
 ```
 
+## How sign-in works
+
+The browser sign-in follows OpenID Connect Core with the OAuth 2.0 security
+best practices:
+
+- every authorization request carries a PKCE `code_challenge` (`S256`) and a
+  `nonce`;
+- `state` is signed by the backend, and a signed, `HttpOnly` cookie scoped
+  to `/v1.0/login_return` holds the PKCE verifier and nonce for that one
+  attempt;
+- the callback refuses a `state` the backend didn't sign, and refuses an
+  `iss` parameter (RFC 9207) that names another issuer;
+- the code exchange sends the PKCE verifier, and the returned ID token must
+  be valid: signature, `iss`, `aud` containing the client ID, `azp`, `exp`,
+  `nonce`, and `at_hash` when present;
+- a sign-in hint (`authentication_identifier`) that names no configured
+  issuer falls back to the default issuer.
+
+If the callback arrives without its cookie (the sign-in page was left open
+for more than an hour, or the browser blocked the cookie), the backend
+starts one fresh attempt instead of redeeming the code.
+
 ## How tokens are checked
 
 For each request, the backend:
@@ -353,14 +404,19 @@ For each request, the backend:
   endpoints from discovery, so you never configure endpoint URLs;
 - requires the token's `iss` to match a configured issuer, and its `aud` to
   contain one of the accepted audiences;
-- refuses ID tokens used as bearer tokens;
+- refuses ID tokens used as bearer tokens: tokens with `typ` `ID`,
+  `token_use` `id`, or the ID-token-only claims `nonce`, `at_hash`,
+  `c_hash`, or `s_hash`;
 - uses only signing keys whose `use` is `sig` (or unset) and whose `alg`
-  matches the token;
+  matches the token, including keys published only as an `x5c`
+  certificate;
 - never accepts `none` or shared-secret (`HS*`) algorithms.
 
-On sign-out, the backend sends the browser to the IdP's
-`end_session_endpoint` with `client_id`, `id_token_hint`, and
-`post_logout_redirect_uri`. If discovery lists no end-session endpoint,
+On sign-out, the backend revokes the refresh token at the IdP's
+`revocation_endpoint` (RFC 7009) when discovery lists one, then sends the
+browser to the IdP's `end_session_endpoint` with `client_id`,
+`post_logout_redirect_uri`, and `id_token_hint` when the session still has
+an ID token. If discovery lists no end-session endpoint,
 sign-out is local only: m8flow clears its own session, and the IdP session
 stays active.
 
@@ -379,10 +435,16 @@ stays active.
 - **Super-admin comes only from a platform issuer.** Without
   `M8FLOW_OIDC_PLATFORM_ISSUER` (or an issuer with `trust_domain`
   `platform`), nobody is a platform administrator.
-- **Google sign-in isn't supported for API calls.** Google access tokens are
-  opaque, and Google offers no RFC 7662 introspection endpoint. The `google`
-  preset works only with an API layer in front of Google that issues JWT
-  access tokens with an audience m8flow can check.
+- **Google needs `userinfo` validation.** Google access tokens are opaque,
+  and Google offers no RFC 7662 introspection endpoint. Use
+  `M8FLOW_OIDC_TOKEN_VALIDATION=userinfo` with Google's token-info endpoint;
+  see [Opaque access tokens](#opaque-access-tokens).
+- **Tenants must exist, or be provisioned from tokens.** A tenant the token
+  names must already exist in m8flow unless `M8FLOW_OIDC_PROVISION_TENANTS`
+  is on.
+- **Large tokens.** Tokens are kept in browser cookies, and browsers drop
+  cookies over about 4 KB. Entra ID tokens that list many groups can exceed
+  that: use app roles instead of group claims.
 
 ## Troubleshoot
 
@@ -400,6 +462,9 @@ backend log for the reason, then match it below.
 | `OIDC authorization-code exchange failed` | The token endpoint refused the client authentication or the redirect URI. | Set `M8FLOW_OIDC_CLIENT_AUTH` to the method registered for the client, and check the registered redirect URI. |
 | `No supported client authentication method for issuer ...` | Discovery lists only methods m8flow can't use with the current settings. | Set `M8FLOW_OIDC_CLIENT_AUTH`, and for `private_key_jwt` set `M8FLOW_OIDC_PRIVATE_KEY_PATH`. |
 | `Token is malformed` | An opaque token arrived and no issuer uses introspection. | Set `M8FLOW_OIDC_TOKEN_VALIDATION=introspection`, or configure the IdP to issue JWT access tokens. |
+| `ID token nonce does not match the login attempt` | The ID token returned at sign-in wasn't issued for this attempt. | Make sure the IdP echoes the `nonce` from the authorization request into the ID token. |
+| `Authorization response issuer does not match the login attempt` | The callback's `iss` names a different issuer from the one the sign-in started at. | Check that several issuers don't share one redirect URI with crossed configurations. |
+| `invalid_state` (HTTP 400) | The callback's `state` wasn't signed by this backend, or the attempt's cookie was missing twice. | Make sure every backend replica has the same `FLASK_SESSION_SECRET_KEY`, and that the browser accepts cookies for the backend's origin. |
 | `Token has expired` | The token is past `exp` plus the leeway. | Check that the backend host's clock is in sync. |
 
 For more general sign-in problems, see

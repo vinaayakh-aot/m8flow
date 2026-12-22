@@ -103,22 +103,46 @@ administrators sign in through a second Auth0 tenant.
 
 To add platform administrators, follow these steps:
 
-1. In the second Auth0 tenant, run the bootstrap script with that tenant's
-   domain and the **same** `--api-identifier`.
-2. Create a role with the `m8flow:super-admin` permission and assign it to
-   each platform administrator.
-3. Add the platform issuer to `.env`:
+1. Create a second Auth0 tenant and a machine-to-machine application in it
+   for the Management API, with the same scopes as for the main tenant.
+2. From `m8flow-backend`, run the bootstrap script in platform mode with that
+   tenant's credentials and the **same** `--api-identifier` as the main
+   tenant:
+
+   ```bash
+   M8FLOW_AUTH0_MGMT_CLIENT_ID=<ops-mgmt-client-id> \
+   M8FLOW_AUTH0_MGMT_CLIENT_SECRET=<ops-mgmt-client-secret> \
+   M8FLOW_AUTH0_SUPER_ADMIN_PASSWORD=<password> \
+   .venv/bin/python bin/auth0_bootstrap.py --platform \
+       --domain <ops-tenant>.auth0.com \
+       --api-identifier https://api.m8flow.example \
+       --backend-url http://localhost:6840 \
+       --designer-url http://localhost:6853 \
+       --super-admin-username super-admin \
+       --super-admin-email ops@example.com
+   ```
+
+   It sets up the API, application, connection, and Action as for the main
+   tenant, creates the role `m8flow super-admin` with the
+   `m8flow:super-admin` permission, and creates the user with that role. Leave
+   out the `--super-admin-*` options to only create the role, then assign it
+   to users in the dashboard.
+3. Add the `M8FLOW_OIDC_PLATFORM_*` variables it prints to `.env`, next to the
+   main tenant's variables:
 
    ```bash
    M8FLOW_OIDC_PLATFORM_ISSUER=https://<ops-tenant>.auth0.com/
    M8FLOW_OIDC_PLATFORM_CLIENT_ID=<ops-client-id>
    M8FLOW_OIDC_PLATFORM_CLIENT_SECRET=<ops-client-secret>
-   M8FLOW_OIDC_PLATFORM_AUTHORIZE_PARAMS=audience=https://api.m8flow.example
    ```
 
+   The platform sign-in asks for the same API audience as the main tenant;
+   set `M8FLOW_OIDC_PLATFORM_AUTHORIZE_PARAMS` only to override it.
 4. Restart the backend.
 
-The designer's sign-in page now shows **Platform admin sign in**.
+The designer's sign-in page now shows **Platform admin sign in**. A platform
+administrator selects tenants in the designer without signing in to an
+organization, so the token keeps `super-admin` in every tenant.
 
 ## How sign-in and tenant switching work
 
@@ -164,10 +188,33 @@ sign-in parameter `audience=<first M8FLOW_OIDC_AUDIENCES value>`.
 | `M8FLOW_AUTH0_API_IDENTIFIER` | the first `M8FLOW_OIDC_AUDIENCES` value | The API that holds the `m8flow:*` permissions. |
 | `M8FLOW_AUTH0_CLAIM_NAMESPACE` | `https://m8flow.io` | The namespace of the claims the post-login Action adds. It must match `NAMESPACE` in the Action. |
 
+## Sessions and sign-out
+
+- **Access token lifetime.** The bootstrap script sets the m8flow API's access
+  token lifetime to 1800 seconds, as Keycloak's default, so a removed member
+  or a revoked role stops working within half an hour. Change it with
+  `--access-token-lifetime`.
+- **Sign-out.** Signing out of m8flow also ends the Auth0 session through
+  Auth0's `/oidc/logout` endpoint, whether or not the tenant advertises it in
+  discovery. Add each designer URL to the application's **Allowed Logout
+  URLs** (the bootstrap script adds `--designer-url`).
+
 ## Limitations
 
+- **No Management API, no admin features.** Without
+  `M8FLOW_AUTH0_MGMT_CLIENT_ID` and `_SECRET`, the designer hides tenant,
+  member, and group administration, and the matching API routes answer
+  `501 identity_provider_capability_not_supported`.
 - **Passwords stay at the IdP.** Users created by m8flow or by the directory
-  sync get a random password and must reset it.
+  sync get a random password and must reset it. Users who accept an
+  invitation set their password then; Auth0's password policy for the
+  connection applies, and a password it refuses is reported on the accept
+  page.
+- **Usernames.** Invitations use the invitee's email address as the m8flow
+  username. Auth0 refuses email addresses as usernames, so m8flow gives such
+  a user a short generated Auth0 username and keeps the m8flow username in
+  the user's `app_metadata.m8flow_username`, which the post-login Action
+  reads. After upgrading, rerun the bootstrap script to redeploy the Action.
 - **Management API rate limits.** The tenant switcher, tenant finalization,
   and admin pages call the Management API. Keep
   `M8FLOW_AUTH_MEMBERSHIP_CACHE_TTL_SECONDS` set in production.
@@ -183,6 +230,11 @@ sign-in parameter `audience=<first M8FLOW_OIDC_AUDIENCES value>`.
 | `token_active_tenant` stays `null` after you pick a tenant | Auth0 didn't sign the user in to the organization. | Check that the application's **Organizations** setting allows members ("Both"), and that the user is a member of the organization. |
 | The user has a tenant but no roles | The role has no `m8flow:*` permissions, or the API doesn't add permissions to the token. | Rerun the bootstrap script, then check the role's permissions in the dashboard. |
 | `Invalid m8flow contract claim` | The Action was edited and emits a malformed claim. | Redeploy the Action with the bootstrap script. |
+| Tenant and member pages are missing in the designer | The Management API credentials aren't set. | Set `M8FLOW_AUTH0_MGMT_CLIENT_ID` and `M8FLOW_AUTH0_MGMT_CLIENT_SECRET` and restart the backend. |
+| Accepting an invitation fails with `identity_provider_rejected_request` | Auth0 refused the user, for example the password doesn't meet the connection's password policy. | Use a password that meets the policy shown in the error. |
+| Sign-in fails and the backend log shows `Unsupported token algorithm 'HS256'` | The application signs ID tokens with its client secret. | Rerun the bootstrap script, or set **Advanced Settings → OAuth → JSON Web Token Signature Algorithm** to RS256. |
+| An invited user signs in with a generated username | The post-login Action predates `app_metadata.m8flow_username`. | Rerun the bootstrap script to redeploy the Action. |
+| No **Platform admin sign in** on the sign-in page | No platform issuer is configured. | Follow [Add platform administrators](#add-platform-administrators). |
 
 ## Related pages
 

@@ -64,7 +64,7 @@ def fake(monkeypatch):
 @pytest.fixture
 def mgmt(monkeypatch):
     management = FakeAuth0Management("acme-mgmt.auth0.example")
-    monkeypatch.setattr("requests.request", management.request)
+    management.install(monkeypatch)
     monkeypatch.setattr("time.sleep", lambda _seconds: None)
     return management
 

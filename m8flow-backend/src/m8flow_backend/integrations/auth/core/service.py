@@ -37,6 +37,7 @@ from m8flow_backend.integrations.auth.base.errors import (
     CapabilityNotSupported,
 )
 from m8flow_backend.integrations.auth.base.models import IssuerRef, Membership, TenantRef, TrustDomain, VerifiedClaims
+from m8flow_backend.integrations.auth.base.roles import SUPER_ADMIN_ROLE
 from m8flow_backend.integrations.auth.core.cache import (
     InvalidatingDirectoryAdmin,
     membership_cache,
@@ -259,6 +260,9 @@ class AuthService:
             "email": claims.email,
             "trust_domain": self.trust_domain(claims).value,
             "is_platform_session": self.is_platform_session(claims),
+            # Verified-token answer; backend RBAC stays the enforcement. A
+            # provider only lets ``super-admin`` through from a platform issuer.
+            "is_super_admin": SUPER_ADMIN_ROLE in claims.roles,
             "selected_tenant": selected_tenant,
             "token_active_tenant": (
                 None if active is None else {"id": active.id, "alias": active.alias, "name": active.name}

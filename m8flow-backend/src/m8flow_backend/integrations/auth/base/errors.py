@@ -29,3 +29,9 @@ class CapabilityNotSupported(AuthProviderError):
 
 class ProviderUnavailable(AuthProviderError):
     """The provider could not be reached or is misconfigured."""
+
+
+class DirectoryRequestRejected(AuthProviderError):
+    """The provider's directory refused a write because of the request itself
+    (for example a password its policy rejects, or a username it does not
+    accept). The message is safe to show the user."""

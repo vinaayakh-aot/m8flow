@@ -1,7 +1,9 @@
 """In-process fake OpenID Connect issuer for tests.
 
-Serves discovery, JWKS, token (authorization_code + refresh_token), RFC 7662
-introspection and end-session, through drop-in ``get``/``post`` callables a
+Serves discovery, JWKS, token (authorization_code + refresh_token, with
+PKCE S256 and the authorize request's nonce in the ID token), RFC 7662
+introspection, RFC 7009 revocation, userinfo, a Google-style tokeninfo and
+end-session, through drop-in ``get``/``post`` callables a
 test installs over ``requests.get``/``requests.post``. URLs can be laid out
 like Auth0, Entra ID, Okta or Keycloak, and tokens signed with RS256 or ES256,
 so any OIDC-engine provider is exercised without any network.
@@ -16,17 +18,19 @@ Usage::
     issuer = FakeOidcIssuer("https://tenant.auth0.example/", shape="auth0")
     monkeypatch.setattr("requests.get", issuer.get)
     monkeypatch.setattr("requests.post", issuer.post)
+    state, code = issuer.authorize(login_redirect_location, "editor")
 """
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlparse
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
@@ -53,14 +57,18 @@ class _Response:
 #: Path layouts per shape, so no URL looks like Keycloak's /realms/<x>/protocol/...
 _PATHS = {
     "auth0": {"authorize": "authorize", "token": "oauth/token", "jwks": ".well-known/jwks.json",
-              "introspect": "oauth/introspect", "logout": "oidc/logout"},
+              "introspect": "oauth/introspect", "logout": "oidc/logout", "userinfo": "userinfo",
+              "revoke": "oauth/revoke", "tokeninfo": "tokeninfo"},
     "entra": {"authorize": "oauth2/v2.0/authorize", "token": "oauth2/v2.0/token", "jwks": "discovery/v2.0/keys",
-              "introspect": "oauth2/v2.0/introspect", "logout": "oauth2/v2.0/logout"},
+              "introspect": "oauth2/v2.0/introspect", "logout": "oauth2/v2.0/logout",
+              "userinfo": "oidc/userinfo", "revoke": "oauth2/v2.0/revoke", "tokeninfo": "tokeninfo"},
     "okta": {"authorize": "v1/authorize", "token": "v1/token", "jwks": "v1/keys",
-             "introspect": "v1/introspect", "logout": "v1/logout"},
+             "introspect": "v1/introspect", "logout": "v1/logout", "userinfo": "v1/userinfo",
+             "revoke": "v1/revoke", "tokeninfo": "v1/tokeninfo"},
     "keycloak": {"authorize": "protocol/openid-connect/auth", "token": "protocol/openid-connect/token",
                  "jwks": "protocol/openid-connect/certs", "introspect": "protocol/openid-connect/token/introspect",
-                 "logout": "protocol/openid-connect/logout"},
+                 "logout": "protocol/openid-connect/logout", "userinfo": "protocol/openid-connect/userinfo",
+                 "revoke": "protocol/openid-connect/revoke", "tokeninfo": "tokeninfo"},
 }
 
 
@@ -85,6 +93,13 @@ class FakeOidcIssuer:
     #: A second base URL serving the same issuer (back-channel fetches).
     internal_base: str | None = None
     discovery_issuer_override: str | None = None
+    #: Claims served by userinfo in addition to sub/preferred_username/email.
+    userinfo_claims: dict[str, Any] = field(default_factory=dict)
+    #: Whether userinfo/revocation endpoints are advertised in discovery.
+    userinfo: bool = True
+    revocation: bool = True
+    #: ``scopes_supported`` in discovery (None = omitted).
+    scopes_supported: list[str] | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -97,7 +112,7 @@ class FakeOidcIssuer:
             jwk = json.loads(RSAAlgorithm.to_jwk(self._private_key.public_key()))
         jwk.update({"kid": "fake-kid-1", "use": "sig", "alg": self.algorithm})
         self.jwks = {"keys": [jwk]}
-        self._codes: dict[str, str] = {}
+        self._codes: dict[str, dict[str, Any]] = {}
         self._refresh: dict[str, str] = {}
         self._opaque: dict[str, dict[str, Any]] = {}
         self._revoked: set[str] = set()
@@ -127,6 +142,12 @@ class FakeOidcIssuer:
             document["end_session_endpoint"] = self.url("logout")
         if self.introspection:
             document["introspection_endpoint"] = self.url("introspect")
+        if self.userinfo:
+            document["userinfo_endpoint"] = self.url("userinfo")
+        if self.revocation:
+            document["revocation_endpoint"] = self.url("revoke")
+        if self.scopes_supported is not None:
+            document["scopes_supported"] = list(self.scopes_supported)
         return document
 
     # --- token minting (also used directly by tests) -------------------------
@@ -153,7 +174,9 @@ class FakeOidcIssuer:
         return self.sign({k: v for k, v in claims.items() if v is not None})
 
     def id_token(self, username: str, **overrides: Any) -> str:
-        return self.access_token(username, aud=self.client_id, typ="ID", nonce="n", **overrides)
+        """An ID token. ``nonce`` defaults to ``"n"``; pass ``nonce=None`` to omit it."""
+        claims: dict[str, Any] = {"aud": self.client_id, "typ": "ID", "nonce": "n", **overrides}
+        return self.access_token(username, **claims)
 
     def opaque_token(self, username: str, *, active: bool = True, **overrides: Any) -> str:
         token = secrets.token_urlsafe(24)
@@ -179,10 +202,21 @@ class FakeOidcIssuer:
     def revoke(self, token: str) -> None:
         self._revoked.add(token)
 
-    def issue_code(self, username: str) -> str:
+    def issue_code(self, username: str, *, nonce: str | None = None, code_challenge: str | None = None) -> str:
         code = secrets.token_urlsafe(12)
-        self._codes[code] = username
+        self._codes[code] = {"username": username, "nonce": nonce, "code_challenge": code_challenge}
         return code
+
+    def authorize(self, location: str, username: str) -> tuple[str, str]:
+        """Play the IdP's login page for a ``/login`` redirect ``location``:
+        remember its nonce and PKCE challenge, return ``(state, code)``."""
+        query = parse_qs(urlparse(location).query)
+        code = self.issue_code(
+            username,
+            nonce=(query.get("nonce") or [None])[0],
+            code_challenge=(query.get("code_challenge") or [None])[0],
+        )
+        return query["state"][0], code
 
     # --- HTTP ----------------------------------------------------------------
 
@@ -197,7 +231,50 @@ class FakeOidcIssuer:
             return _Response(self.discovery_document())
         if url == self.url("jwks"):
             return _Response(self.jwks)
+        if url == self.url("userinfo") and self.userinfo:
+            return self._userinfo(dict(kwargs.get("headers") or {}))
+        if url == self.url("tokeninfo"):
+            return self._tokeninfo(dict(kwargs.get("params") or {}).get("access_token", ""))
         return _Response({"error": "not_found"}, 404)
+
+    def _active_entry(self, token: str) -> dict[str, Any] | None:
+        if not token or token in self._revoked:
+            return None
+        entry = self._opaque.get(token)
+        if entry is not None:
+            return entry if entry.get("active") else None
+        try:
+            return jwt.decode(token, self._private_key.public_key(), algorithms=[self.algorithm],
+                              options={"verify_aud": False})
+        except jwt.PyJWTError:
+            return None
+
+    def _userinfo(self, headers: dict[str, str]) -> _Response:
+        authorization = headers.get("Authorization", "")
+        entry = self._active_entry(authorization[7:] if authorization.startswith("Bearer ") else "")
+        if entry is None:
+            return _Response({"error": "invalid_token"}, 401)
+        sub = str(entry.get("sub") or "")
+        username = entry.get("preferred_username") or entry.get("username") or sub.removeprefix("sub-")
+        return _Response({
+            "sub": entry.get("sub"),
+            "preferred_username": username,
+            "email": f"{username}@example.test",
+            "email_verified": True,
+            **self.userinfo_claims,
+        })
+
+    def _tokeninfo(self, token: str) -> _Response:
+        entry = self._active_entry(token)
+        if entry is None:
+            return _Response({"error": "invalid_token"}, 400)
+        aud = entry.get("aud")
+        return _Response({
+            "aud": aud[0] if isinstance(aud, list) else aud,
+            "azp": entry.get("azp") or entry.get("client_id"),
+            "sub": entry.get("sub"),
+            "exp": str(entry.get("exp")),
+        })
 
     def post(self, url: str, data: Any = None, headers: Any = None, timeout: Any = None, **kwargs: Any) -> _Response:
         url = self._public(url)
@@ -208,6 +285,12 @@ class FakeOidcIssuer:
             if not self._client_authenticated(form, headers, audience=url):
                 return _Response({"error": "invalid_client"}, 401)
             return self._token(form)
+        if url == self.url("revoke") and self.revocation:
+            if not self._client_authenticated(form, headers, audience=url):
+                return _Response({"error": "invalid_client"}, 401)
+            self._revoked.add(form.get("token", ""))
+            self._refresh.pop(form.get("token", ""), None)
+            return _Response({})
         if url == self.url("introspect") and self.introspection:
             if not self._client_authenticated(form, headers, audience=url):
                 return _Response({"error": "invalid_client"}, 401)
@@ -236,14 +319,26 @@ class FakeOidcIssuer:
             except jwt.PyJWTError:
                 return False
             return claims.get("iss") == claims.get("sub") == self.client_id
+        if self.client_secret == "" and "client_secret" not in form:
+            return form.get("client_id") == self.client_id  # a public client (PKCE)
         return form.get("client_id") == self.client_id and form.get("client_secret") == self.client_secret
 
     def _token(self, form: dict[str, str]) -> _Response:
         grant = form.get("grant_type")
+        nonce = None
         if grant == "authorization_code":
-            username = self._codes.pop(form.get("code", ""), None)
+            entry = self._codes.pop(form.get("code", ""), None)
+            username = entry["username"] if entry else None
+            if entry and entry["code_challenge"]:
+                # RFC 7636 §4.6: S256(code_verifier) must equal the challenge.
+                verifier = form.get("code_verifier") or ""
+                digest = hashlib.sha256(verifier.encode()).digest()
+                if base64.urlsafe_b64encode(digest).rstrip(b"=").decode() != entry["code_challenge"]:
+                    return _Response({"error": "invalid_grant", "error_description": "PKCE verification failed"}, 400)
+            nonce = entry["nonce"] if entry else None
         elif grant == "refresh_token":
-            username = self._refresh.get(form.get("refresh_token", ""))
+            token = form.get("refresh_token", "")
+            username = None if token in self._revoked else self._refresh.get(token)
         else:
             return _Response({"error": "unsupported_grant_type"}, 400)
         if username is None:
@@ -253,7 +348,7 @@ class FakeOidcIssuer:
         return _Response(
             {
                 "access_token": self.access_token(username),
-                "id_token": self.id_token(username),
+                "id_token": self.id_token(username, nonce=nonce),
                 "refresh_token": refresh,
                 "token_type": "Bearer",
                 "expires_in": 3600,

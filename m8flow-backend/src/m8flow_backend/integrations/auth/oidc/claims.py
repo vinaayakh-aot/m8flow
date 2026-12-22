@@ -73,9 +73,14 @@ class ClaimMapping:
         *,
         issuer_key: str,
         trust_domain: TrustDomain,
+        default_tenant: TenantRef | None = None,
     ) -> VerifiedClaims:
         """Map a verified payload. Raises ``ValueError`` (the provider turns
-        it into ``TokenInvalid``) when ``sub`` or ``iss`` is missing."""
+        it into ``TokenInvalid``) when ``sub`` or ``iss`` is missing.
+
+        A token that names no tenant (no ``tenant_claim`` configured, or the
+        claim absent) belongs to ``default_tenant``, with the token's roles,
+        unless it comes from the platform issuer."""
         subject = _string(payload.get("sub"))
         issuer = _string(payload.get("iss"))
         if not subject or not issuer:
@@ -84,6 +89,8 @@ class ClaimMapping:
         roles = self._roles(payload)
         groups = _dedupe(_leaf(v) for path in self.group_claims for v in _strings(_lookup(payload, path)))
         memberships = self._memberships(payload)
+        if not memberships and default_tenant is not None and trust_domain is not TrustDomain.PLATFORM:
+            memberships = [Membership(tenant_ref=default_tenant)]
         active = memberships[0].tenant_ref if len(memberships) == 1 else None
         tenant_roles = [role for role in roles if role != SUPER_ADMIN_ROLE]
         if active is not None:
@@ -98,11 +105,15 @@ class ClaimMapping:
                     roles_complete=True,
                 )
             ]
+        # An email the IdP says is unverified (self-service sign-up) is never
+        # used, neither as the email nor as the username.
+        unverified_email = payload.get("email_verified") is False
+        username_claims = tuple(p for p in self.username_claims if not (unverified_email and p == self.email_claim))
         return VerifiedClaims(
             subject=subject,
             issuer=issuer,
-            username=self._first_string(payload, self.username_claims),
-            email=_string(_lookup(payload, self.email_claim)),
+            username=self._first_string(payload, username_claims),
+            email=None if unverified_email else _string(_lookup(payload, self.email_claim)),
             roles=roles,
             memberships=memberships,
             active_tenant_ref=active,

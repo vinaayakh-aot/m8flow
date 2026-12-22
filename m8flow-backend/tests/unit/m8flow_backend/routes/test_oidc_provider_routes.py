@@ -59,9 +59,9 @@ def test_login_redirects_to_the_discovered_authorize_endpoint(client, idp):
 
 def test_login_callback_exchanges_the_code_and_sets_session_cookies(client, idp):
     start = client.get("/v1.0/login", query_string={"redirect_url": _REDIRECT})
-    state = parse_qs(urlparse(start.headers["Location"]).query)["state"][0]
+    state, code = idp.authorize(start.headers["Location"], "editor")
 
-    response = client.get("/v1.0/login_return", query_string={"state": state, "code": idp.issue_code("editor")})
+    response = client.get("/v1.0/login_return", query_string={"state": state, "code": code})
 
     assert response.status_code == 302
     assert response.headers["Location"] == _REDIRECT
@@ -76,8 +76,8 @@ def test_login_callback_exchanges_the_code_and_sets_session_cookies(client, idp)
 
 def test_refresh_and_logout_use_the_discovered_endpoints(client, idp):
     start = client.get("/v1.0/login", query_string={"redirect_url": _REDIRECT})
-    state = parse_qs(urlparse(start.headers["Location"]).query)["state"][0]
-    client.get("/v1.0/login_return", query_string={"state": state, "code": idp.issue_code("editor")})
+    state, code = idp.authorize(start.headers["Location"], "editor")
+    client.get("/v1.0/login_return", query_string={"state": state, "code": code})
 
     refreshed = client.post("/v1.0/refresh")
     logout = client.get("/v1.0/logout", query_string={"redirect_url": _REDIRECT})

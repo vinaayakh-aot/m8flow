@@ -13,14 +13,17 @@ The mapping (the cross-IdP contract, see ``docs/how-to/use-auth0.md``):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import secrets
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from m8flow_backend.integrations.auth.auth0.management import Auth0ManagementClient
+from m8flow_backend.integrations.auth.auth0.management import Auth0ManagementClient, ManagementApiError
 from m8flow_backend.integrations.auth.auth0.settings import (
     GROUP_SEPARATOR,
     PERMISSION_PREFIX,
@@ -28,7 +31,7 @@ from m8flow_backend.integrations.auth.auth0.settings import (
     Auth0Settings,
 )
 from m8flow_backend.integrations.auth.base.capabilities import SupportsDirectoryAdmin
-from m8flow_backend.integrations.auth.base.errors import TenantNotFound, UserNotFound
+from m8flow_backend.integrations.auth.base.errors import DirectoryRequestRejected, TenantNotFound, UserNotFound
 from m8flow_backend.integrations.auth.base.models import Group, Membership, Tenant, TenantRef, User
 from m8flow_backend.integrations.auth.base.roles import (
     DEFAULT_GROUP_FOR_TENANT_ROLE,
@@ -62,6 +65,55 @@ def group_name_from_role(alias: str, role_name: str) -> str | None:
 
 def _lucene_quote(value: str) -> str:
     return json.dumps(str(value))
+
+
+#: ``app_metadata`` key holding the m8flow username of a user whose Auth0
+#: username had to differ from it (see ``_auth0_username``).
+USERNAME_METADATA_KEY = "m8flow_username"
+_METADATA_USERNAME_FIELD = f"app_metadata.{USERNAME_METADATA_KEY}"
+#: What an Auth0 database connection accepts as a username by default: up to
+#: 15 characters, and never an email address.
+#: Concurrent per-organization role lookups in ``list_memberships``; kept
+#: low so one user's lookup stays well inside Auth0's Management API rate limit.
+_MEMBERSHIP_LOOKUP_WORKERS = 4
+_AUTH0_USERNAME = re.compile(r"^[A-Za-z0-9_+\-.!#$'^`~]{1,15}$")
+
+
+def _auth0_username(username: str) -> str:
+    """``username`` when Auth0 accepts it as is, otherwise a stable short
+    name derived from it. m8flow usernames are often email addresses
+    (invitations use the invitee's), which Auth0 refuses as usernames."""
+    if _AUTH0_USERNAME.match(username):
+        return username
+    return "u" + hashlib.sha256(username.lower().encode()).hexdigest()[:14]
+
+
+def _best_match(users: list[dict[str, Any]], username: str) -> dict[str, Any] | None:
+    """The user whose m8flow username is ``username``, else whose Auth0
+    username is, else whose email is."""
+    exact = [u for u in users if m8flow_username(u) == username] or [
+        u for u in users if u.get("username") == username
+    ] or [
+        u for u in users if str(u.get("email") or "").lower() == username.lower()
+    ]
+    return exact[0] if exact else None
+
+
+def m8flow_username(raw: dict[str, Any]) -> str | None:
+    """The m8flow username of an Auth0 user: the one m8flow created it with,
+    else its Auth0 username, else its email."""
+    metadata = raw.get("app_metadata") if isinstance(raw.get("app_metadata"), dict) else {}
+    return metadata.get(USERNAME_METADATA_KEY) or raw.get("username") or raw.get("email")
+
+
+#: Characters with a meaning in Auth0's Lucene user-search syntax.
+_LUCENE_SPECIAL = set('+-&|!(){}[]^"~*?:\\/ ')
+
+
+def _lucene_escape(value: str) -> str:
+    """``value`` as literal search text (for a prefix query: the ``*`` is
+    added after escaping)."""
+    return "".join(f"\\{ch}" if ch in _LUCENE_SPECIAL else ch for ch in value)
 
 
 class Auth0Directory(SupportsDirectoryAdmin):
@@ -123,7 +175,18 @@ class Auth0Directory(SupportsDirectoryAdmin):
                 del self._org_id_by_ref[key]
 
     def organization_id(self, tenant_ref: TenantRef) -> str:
-        """The Auth0 ``org_…`` id for a tenant (used for ``organization=`` on authorize)."""
+        """The Auth0 ``org_…`` id for a tenant (used for ``organization=`` on authorize).
+
+        A tenant seen before is answered from the id cache, without asking
+        Auth0 again: a tenant switch only needs the id, and a stale one (the
+        organization was deleted by another process) fails at Auth0's
+        authorize endpoint."""
+        for value in (tenant_ref.id, tenant_ref.alias):
+            if value:
+                with self._lock:
+                    cached = self._org_id_by_ref.get(value)
+                if cached:
+                    return cached
         return self._organization(tenant_ref)["id"]
 
     def get_tenant(self, tenant_ref: TenantRef) -> Tenant:
@@ -184,14 +247,22 @@ class Auth0Directory(SupportsDirectoryAdmin):
         username = username.strip()
         if not username:
             raise UserNotFound(username)
-        query = f"username:{_lucene_quote(username)} OR email:{_lucene_quote(username)}"
-        users = self._api.get("users", params={"q": query, "search_engine": "v3"}) or []
-        exact = [u for u in users if u.get("username") == username] or [
-            u for u in users if str(u.get("email") or "").lower() == username.lower()
-        ]
-        if not exact:
+        if "@" in username:
+            # An email-shaped m8flow username is the user's Auth0 email (Auth0
+            # refuses emails as usernames). Look it up by email only: Auth0's
+            # search index lags writes by seconds, so search would miss a user
+            # created a moment ago (accepting an invitation) and still return
+            # one deleted a moment ago; the email lookup is immediate.
+            found = _best_match(self._api.get("users-by-email", params={"email": username}) or [], username)
+            if found is None:
+                raise UserNotFound(username)
+            return found
+        quoted = _lucene_quote(username)
+        query = f"{_METADATA_USERNAME_FIELD}:{quoted} OR username:{quoted} OR email:{quoted}"
+        found = _best_match(self._api.get("users", params={"q": query, "search_engine": "v3"}) or [], username)
+        if found is None:
             raise UserNotFound(username)
-        return exact[0]
+        return found
 
     def _users_by_ids(self, user_ids: list[str]) -> dict[str, dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
@@ -204,7 +275,7 @@ class Auth0Directory(SupportsDirectoryAdmin):
 
     @staticmethod
     def _user(raw: dict[str, Any]) -> User:
-        username = raw.get("username") or raw.get("email") or raw.get("user_id")
+        username = m8flow_username(raw) or raw.get("user_id")
         return User(
             subject=str(raw.get("user_id")),
             username=username,
@@ -216,7 +287,7 @@ class Auth0Directory(SupportsDirectoryAdmin):
         return self._user(self._user_by_username(username))
 
     def search_users(self, *, query: str, limit: int = 50, offset: int = 0) -> list[User]:
-        text = query.strip()
+        text = _lucene_escape(query.strip())
         q = f"username:{text}* OR email:{text}* OR name:{text}*" if text else "*:*"
         users = self._api.get(
             "users",
@@ -235,14 +306,30 @@ class Auth0Directory(SupportsDirectoryAdmin):
         del authentication_identifier  # one Auth0 tenant: the connection decides
         if not email:
             raise ValueError("Auth0 database users need an email address")
+        username = username.strip()
+        auth0_username = _auth0_username(username)
         body = {
             "connection": self._settings.connection,
-            "username": username.strip(),
+            "username": auth0_username,
             "email": email.strip(),
             "password": password or secrets.token_urlsafe(24) + "aA1!",
-            "email_verified": False,
+            # As Keycloak does: users are created by an admin or by accepting
+            # an invitation sent to this address, so the address is verified.
+            "email_verified": True,
         }
-        return self._user(self._api.post("users", body))
+        if auth0_username != username:
+            # The post-login Action and this directory read it back, so the
+            # user keeps ``username`` in m8flow.
+            body["app_metadata"] = {USERNAME_METADATA_KEY: username}
+        try:
+            created = self._api.post("users", body)
+        except ManagementApiError as error:
+            # 400: Auth0 refused the input (password policy, username rules);
+            # 409: the user already exists. Both are the caller's to fix.
+            if error.status in (400, 409):
+                raise DirectoryRequestRejected(error.detail or "Auth0 rejected the new user") from error
+            raise
+        return self._user(created)
 
     def delete_user(self, *, username: str, authentication_identifier: str) -> None:
         del authentication_identifier
@@ -470,9 +557,11 @@ class Auth0Directory(SupportsDirectoryAdmin):
             user = self._user_by_username(username)
         except UserNotFound:
             return []
-        memberships: list[Membership] = []
-        for org in self._api.paginate(f"users/{self._api.segment(user['user_id'])}/organizations", key="organizations"):
+        orgs = self._api.paginate(f"users/{self._api.segment(user['user_id'])}/organizations", key="organizations")
+        for org in orgs:
             self._remember(org)
+
+        def membership(org: dict[str, Any]) -> Membership:
             groups: list[str] = []
             roles: list[str] = []
             for role in self._member_roles(org["id"], user["user_id"]):
@@ -481,12 +570,17 @@ class Auth0Directory(SupportsDirectoryAdmin):
                     continue
                 groups.append(group_name)
                 roles.extend(self._neutral_roles(group_name, role["id"]))
-            memberships.append(
-                Membership(
-                    tenant_ref=tenant_ref_for_organization(org),
-                    roles=list(dict.fromkeys(roles)),
-                    groups=list(dict.fromkeys(groups)),
-                    roles_complete=True,
-                )
+            return Membership(
+                tenant_ref=tenant_ref_for_organization(org),
+                roles=list(dict.fromkeys(roles)),
+                groups=list(dict.fromkeys(groups)),
+                roles_complete=True,
             )
-        return memberships
+
+        if len(orgs) <= 1:
+            return [membership(org) for org in orgs]
+        # One Management API round trip per organization: run them at the same
+        # time so a user in N tenants waits about one round trip, not N.
+        # (``map`` keeps the organizations' order and re-raises any failure.)
+        with ThreadPoolExecutor(max_workers=min(len(orgs), _MEMBERSHIP_LOOKUP_WORKERS)) as pool:
+            return list(pool.map(membership, orgs))

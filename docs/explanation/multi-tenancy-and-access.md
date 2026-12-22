@@ -131,12 +131,6 @@ view only and doesn't change the `m8flow_selected_tenant` cookie. Pages whose
 data belongs to exactly one tenant, such as **Configuration** and
 **API Keys**, ask the super-admin to select a tenant first.
 
-## Single-tenant mode
-
-Setting `MULTI_TENANT_ON=false` turns off the tenant selection routes, so a
-deployment with one tenant behaves like a single-tenant product. Users sign in
-to the shared realm and go straight to the designer.
-
 ## Next steps
 
 - [Add a tenant and its members](../how-to/manage-tenants-and-members.md).

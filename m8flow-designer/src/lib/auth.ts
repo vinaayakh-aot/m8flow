@@ -64,6 +64,8 @@ export type SessionView = {
   email: string | null;
   trust_domain: string | null;
   is_platform_session: boolean;
+  /** The verified token grants super-admin; `null` when the backend predates the field. */
+  is_super_admin: boolean | null;
   selected_tenant: string | null;
   token_active_tenant: { id: string | null; alias: string | null; name: string | null } | null;
   switch_mode: string | null;
@@ -220,8 +222,8 @@ function tokenHasKeycloakRoleClaims(decoded: Record<string, unknown> | null): bo
  * enforcement. Keycloak tokens: the JWT heuristic, exactly as before (prefer
  * access_token, where Keycloak puts M8Flow roles in a top-level `roles`
  * claim, fall back to id_token). Other IdPs (no Keycloak role claims): the
- * backend's session view, whose `is_platform_session` is the only place
- * `super-admin` is honoured (platform issuer only).
+ * backend's session view: `is_super_admin` (granted only through a platform
+ * issuer), falling back to `is_platform_session` from an older backend.
  */
 export function isSuperAdmin(): boolean {
   const accessToken = getAccessToken();
@@ -232,7 +234,8 @@ export function isSuperAdmin(): boolean {
     }
   }
   if (decodedAccess && !tokenHasKeycloakRoleClaims(decodedAccess)) {
-    return getCachedSessionView()?.is_platform_session === true;
+    const view = getCachedSessionView();
+    return (view?.is_super_admin ?? view?.is_platform_session) === true;
   }
   return false;
 }

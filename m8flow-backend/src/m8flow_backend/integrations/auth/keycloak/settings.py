@@ -67,6 +67,10 @@ def _resolve_master_client_secret(
 
 
 STRICT_ISSUERS_ENV = "M8FLOW_AUTH_STRICT_ISSUERS"
+#: Opt-in (default off): PKCE, nonce, ID-token validation, a signed login
+#: transaction, the RFC 9207 ``iss`` check, known-issuer-only login hints,
+#: and logout with ``client_id`` plus refresh-token revocation.
+LOGIN_HARDENING_ENV = "M8FLOW_AUTH_LOGIN_HARDENING"
 TRUSTED_REALMS_ENV = "M8FLOW_KEYCLOAK_TRUSTED_REALMS"
 ADMIN_CLIENT_ID_ENV = "M8FLOW_KEYCLOAK_ADMIN_CLIENT_ID"
 ADMIN_CLIENT_SECRET_ENV = "M8FLOW_KEYCLOAK_ADMIN_CLIENT_SECRET"
@@ -329,3 +333,10 @@ def trusted_realm_names() -> frozenset[str]:
     any explicitly configured extra realms."""
     settings = current_settings()
     return frozenset({settings.shared_realm_name, settings.master_realm_name, *settings.trusted_realm_names})
+
+
+def login_hardening_enabled() -> bool:
+    """Read live, like the other per-request Keycloak switches."""
+    import os
+
+    return (os.environ.get(LOGIN_HARDENING_ENV) or "").strip().lower() in _TRUTHY

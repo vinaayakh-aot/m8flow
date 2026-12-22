@@ -1,12 +1,11 @@
-"""Keycloak-specific overrides on top of ``base/oidc.py``'s spec-defined
-engine (auth-provider-seam wayfinder map, ticket 04).
+"""Keycloak's ``IssuerPolicy`` factory on top of ``base/oidc.py``'s engine.
 
-Discovery/JWKS fetch+cache, RS256 verification, and the authorization-code/
-refresh token-endpoint grants all live in ``base.oidc.OidcClient`` now. Only
-what's genuinely Keycloak-specific remains here: realm URL templating, the
-public/internal Docker base split (``_internalize_url``), and Keycloak's own
-issuer/audience allow-listing rules -- exactly the ~54 lines ticket 04's own
-audit found weren't spec-defined.
+Discovery/JWKS loading, signature checks and the token-endpoint grants all
+live in ``base.oidc.OidcClient``. What is Keycloak-specific is data here:
+realm URL templating, the public/internal Docker base split, and Keycloak's
+own issuer and audience rules. Every value is read live from
+``keycloak/settings.py`` so ``configure()``/``reset_keycloak_settings()``
+between tests are picked up.
 """
 from __future__ import annotations
 
@@ -14,16 +13,15 @@ from typing import Any
 from urllib.parse import urlparse
 
 # Kept importable (not used directly below) so existing tests that
-# monkeypatch "keycloak.oidc.requests.post" keep resolving -- the actual
-# POST now happens in base/oidc.py's OidcClient._post_token, but `requests`
-# is one process-wide module object: patching .post here mutates the same
-# function object base/oidc.py calls.
+# monkeypatch "keycloak.oidc.requests.post" keep resolving: `requests` is one
+# process-wide module object, so patching .post here patches the engine's call.
 import requests  # noqa: F401
 
-from m8flow_backend.integrations.auth.base.oidc import OidcClient
+from m8flow_backend.integrations.auth.base.oidc import IssuerPolicy, OidcClient
 from m8flow_backend.integrations.auth.keycloak.settings import (
     keycloak_public_issuer_base,
     keycloak_url,
+    login_hardening_enabled,
     master_client_secret,
     spoke_client_id,
     spoke_client_secret,
@@ -32,52 +30,73 @@ from m8flow_backend.integrations.auth.keycloak.settings import (
 )
 
 
-class _KeycloakOidcClient(OidcClient):
-    """Keycloak's realization of the OIDC hooks. Every method here reads
-    settings live (via keycloak/settings.py's accessors), not at
-    construction time, so `configure()`/`reset_keycloak_settings()` between
-    tests are picked up correctly."""
+def _client_secret_post(endpoint: str) -> tuple[dict[str, str], dict[str, str]]:
+    del endpoint
+    # Prefer the spoke secret when set; otherwise the master secret resolved
+    # by KeycloakSettings (required outside unit-testing; no committed fallback).
+    from m8flow_backend.startup.env_var_mapper import is_unit_testing_environment
 
+    secret = (spoke_client_secret() or master_client_secret()).strip()
+    if not secret and not is_unit_testing_environment():
+        raise RuntimeError(
+            "OIDC client_secret is not configured. Set "
+            "M8FLOW_KEYCLOAK_SPOKE_CLIENT_SECRET or M8FLOW_KEYCLOAK_MASTER_CLIENT_SECRET."
+        )
+    return {"client_id": spoke_client_id(), "client_secret": secret}, {}
+
+
+def _internalize_url(url: str) -> str:
+    public = keycloak_public_issuer_base().rstrip("/")
+    internal = keycloak_url().rstrip("/")
+    if public and url.startswith(public):
+        return internal + url[len(public):]
+    return url
+
+
+class _KeycloakOidcClient(OidcClient):
     untrusted_issuer_message = "Token issuer is not a configured Keycloak realm"
 
-    def discovery_url(self, realm: str) -> str:
-        return f"{keycloak_url().rstrip('/')}/realms/{realm}/.well-known/openid-configuration"
+    def policy(self, key: str) -> IssuerPolicy:
+        realm = str(key).strip()
+        public = keycloak_public_issuer_base()
+        internal = keycloak_url()
+        return IssuerPolicy(
+            key=key,
+            client_id=spoke_client_id(),
+            authorization_endpoint=f"{public}/realms/{realm}/protocol/openid-connect/auth" if realm else "",
+            token_endpoint=f"{internal}/realms/{realm}/protocol/openid-connect/token",
+            end_session_endpoint=f"{public}/realms/{realm}/protocol/openid-connect/logout",
+            discovery_url=f"{internal.rstrip('/')}/realms/{key}/.well-known/openid-configuration",
+            revocation_endpoint=f"{internal}/realms/{realm}/protocol/openid-connect/revoke",
+            userinfo_endpoint=f"{internal}/realms/{realm}/protocol/openid-connect/userinfo",
+            # Hardened logout names the client, so the IdP can end the session
+            # (and honour post_logout_redirect_uri) without an id_token_hint.
+            logout_params={"client_id": spoke_client_id()} if login_hardening_enabled() else {},
+            client_auth=_client_secret_post,
+            internal_url=_internalize_url,
+        )
 
-    def token_url(self, realm: str) -> str:
-        return f"{keycloak_url()}/realms/{str(realm).strip()}/protocol/openid-connect/token"
-
-    def authorization_endpoint(self, realm: str) -> str:
-        if not realm or not str(realm).strip():
-            raise ValueError("realm is required")
-        return f"{keycloak_public_issuer_base()}/realms/{str(realm).strip()}/protocol/openid-connect/auth"
-
-    def logout_endpoint(self, realm: str) -> str:
-        return f"{keycloak_public_issuer_base()}/realms/{str(realm).strip()}/protocol/openid-connect/logout"
-
-    def internalize_url(self, url: str) -> str:
-        public = keycloak_public_issuer_base().rstrip("/")
-        internal = keycloak_url().rstrip("/")
-        if public and url.startswith(public):
-            return internal + url[len(public):]
-        return url
-
-    def realm_from_issuer(self, issuer: str) -> str | None:
+    @staticmethod
+    def realm_from_issuer(issuer: str) -> str | None:
         parsed = urlparse(issuer)
         parts = [part for part in parsed.path.split("/") if part]
         if len(parts) >= 2 and parts[0] == "realms":
             return parts[1]
         return None
 
-    def issuer_is_allowed(self, issuer: str, *, realm: str) -> bool:
+    def issuer_key(self, issuer: str) -> str | None:
+        realm = self.realm_from_issuer(issuer)
+        if not realm:
+            return None
         # Strict mode (opt-in) trusts only explicitly configured realms; the
         # legacy default trusts any realm on the configured Keycloak host.
         if strict_issuers() and realm not in trusted_realm_names():
-            return False
+            return None
         allowed = {
             f"{keycloak_public_issuer_base().rstrip('/')}/realms/{realm}",
             f"{keycloak_url().rstrip('/')}/realms/{realm}",
         }
-        return issuer.rstrip("/") in allowed
+        return realm if issuer.rstrip("/") in allowed else None
 
     def audience_is_allowed(self, payload: dict[str, Any]) -> bool:
         client_id = spoke_client_id()
@@ -93,27 +112,13 @@ class _KeycloakOidcClient(OidcClient):
             return not strict_issuers()
         return False
 
-    def client_id(self) -> str:
-        return spoke_client_id()
-
-    def client_auth_params(self) -> dict[str, str]:
-        # Prefer the spoke secret when set; otherwise the master secret resolved
-        # by KeycloakSettings (required outside unit-testing — no committed fallback).
-        from m8flow_backend.startup.env_var_mapper import is_unit_testing_environment
-
-        secret = (spoke_client_secret() or master_client_secret()).strip()
-        if not secret and not is_unit_testing_environment():
-            raise RuntimeError(
-                "OIDC client_secret is not configured. Set "
-                "M8FLOW_KEYCLOAK_SPOKE_CLIENT_SECRET or M8FLOW_KEYCLOAK_MASTER_CLIENT_SECRET."
-            )
-        return {"client_id": spoke_client_id(), "client_secret": secret}
+    def build_authorization_url(self, *, realm: str, **kwargs: Any) -> str:
+        if not realm or not str(realm).strip():
+            raise ValueError("realm is required")
+        return super().build_authorization_url(realm=realm, **kwargs)
 
 
-#: Process-wide singleton -- shares one JWKS cache across every call site,
-#: exactly as the pre-hoist module-level `_jwks_cache` dict did. Imported by
-#: keycloak/jwks.py (verify_access_token/reset_jwks_cache) and
-#: keycloak/provider.py (KeycloakAuthProvider's OidcAuthProvider base).
+#: Process-wide singleton: one JWKS cache shared by every call site.
 oidc_client = _KeycloakOidcClient()
 
 __all__ = ["oidc_client", "requests"]

@@ -24,7 +24,9 @@ const NAMESPACE = 'https://m8flow.io';
 exports.onExecutePostLogin = async (event, api) => {
   const user = event.user || {};
   const userClaim = {
-    username: user.username || user.email || user.user_id,
+    // m8flow keeps its own username in app_metadata when Auth0 can't use it
+    // as the username (an email address, or longer than the connection allows).
+    username: (user.app_metadata && user.app_metadata.m8flow_username) || user.username || user.email || user.user_id,
     email: user.email || null,
     email_verified: user.email_verified === true,
   };

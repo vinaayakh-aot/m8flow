@@ -147,12 +147,22 @@ class InMemoryAuthProvider(AuthProvider):
         issuer: IssuerRef,
         nonce: str | None = None,
         prompt: str | None = None,
+        code_challenge: str | None = None,
     ) -> str:
-        del nonce, prompt  # the fake doesn't model a real browser round trip
+        del nonce, prompt, code_challenge  # the fake doesn't model a real browser round trip
         return f"{self._authorization_endpoint(issuer)}?redirect_uri={redirect_uri}&state={state}"
 
-    def exchange_code(self, *, code: str, redirect_uri: str, issuer: IssuerRef) -> TokenSet:
-        del redirect_uri
+    def exchange_code(
+        self,
+        *,
+        code: str,
+        redirect_uri: str,
+        issuer: IssuerRef,
+        code_verifier: str | None = None,
+        nonce: str | None = None,
+        callback_issuer: str | None = None,
+    ) -> TokenSet:
+        del redirect_uri, code_verifier, nonce, callback_issuer
         username = self._codes.pop(code, None)
         if username is None:
             raise TokenInvalid("Unknown or already-redeemed authorization code")

@@ -1,44 +1,43 @@
-"""Spec-defined OIDC engine (RFC 6749 / RFC 7517 / OIDC Core), hoisted out of
-``keycloak/oidc.py`` + ``keycloak/jwks.py`` (auth-provider-seam wayfinder
-map, ticket 04) so a second provider doesn't have to re-type discovery/JWKS
-caching, RS256 verification, or the authorization-code/refresh token-endpoint
-grants -- the same document any OIDC-compliant IdP implements.
+"""Spec-defined OIDC engine (RFC 6749 / RFC 7517 / RFC 7636 / OIDC Core).
 
-``OidcClient`` owns everything spec-defined. A provider subclasses it and
-overrides the hook methods below (URL templating, issuer/audience
-allow-listing, client authentication) for whatever is genuinely
-vendor-specific about its deployment -- see ``keycloak/oidc.py`` for the
-worked example, which shrinks to realm-URL templating plus Keycloak's own
-issuer/audience rules once this lands.
+``OidcClient`` owns everything the specs define: discovery and JWKS loading,
+signature checks, the authorization-code and refresh grants, PKCE and nonce
+on the authorization request, ID-token validation, userinfo, revocation, and
+the authorization and logout URLs.
+
+Everything that differs between identity providers is data: one
+``IssuerPolicy`` per issuer (endpoints, client authentication, algorithms,
+leeway, scopes, authorize and logout parameters, key-selection rules). A
+provider subclasses ``OidcClient`` and implements three hooks only:
+
+- ``policy(key)``: the resolved ``IssuerPolicy`` for an issuer key;
+- ``issuer_key(iss)``: the issuer key a trusted ``iss`` routes to, or ``None``;
+- ``audience_is_allowed(payload)``: whether an access token is meant for m8flow.
 
 ``OidcAuthProvider`` wraps an ``OidcClient`` to implement ``AuthProvider``'s
-five session/verify methods (``build_login_url``, ``exchange_code``,
-``refresh``, ``build_logout_url``, ``verify_token``), leaving
-``map_claims(payload) -> VerifiedClaims`` abstract -- every provider's
-claims-mapping (organization claims, role translation, ...) is genuinely its
-own.
-
-Pure extraction: this is a direct line-for-line move of the pre-hoist
-Keycloak adapter's spec-defined logic, not a redesign of the verification
-pipeline. Ticket 04's own acceptance criterion is mechanical --
-``test_jwks.py`` must keep passing with zero edits.
+session and verification methods, leaving ``map_claims`` to the provider.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode
 
 import jwt
 import requests
+from jwt import PyJWK
 from jwt.algorithms import RSAAlgorithm
 
 from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable, TokenInvalid
-from m8flow_backend.integrations.auth.base.models import IssuerRef, TokenSet, VerifiedClaims
+from m8flow_backend.integrations.auth.base.models import IssuerRef, TenantRef, TokenSet, VerifiedClaims
 from m8flow_backend.integrations.auth.base.provider import AuthProvider
 from m8flow_backend.integrations.auth.base.trust import enforce_trust_policy
 
@@ -49,172 +48,141 @@ SUPPORTED_ALGS = ("RS256",)
 _HTTP_TIMEOUT_SECONDS = 10
 _TOKEN_TIMEOUT_SECONDS = 30
 
+#: ``(form fields, headers)`` authenticating the client at ``endpoint``.
+ClientAuth = Callable[[str], tuple[dict[str, str], dict[str, str]]]
 
-class OidcClient(ABC):
-    """Generic OIDC discovery/JWKS/token-endpoint engine.
 
-    Every method below the "hooks" divider is spec-defined and shared by
-    every provider; do not override it. Every method above the divider is a
-    hook a subclass must (or, for ``internalize_url``, may) implement --
-    that's the entire vendor-specific surface this class exposes.
+def _no_client_auth(endpoint: str) -> tuple[dict[str, str], dict[str, str]]:
+    del endpoint
+    return {}, {}
+
+
+def _identity(url: str) -> str:
+    return url
+
+
+@dataclass(frozen=True)
+class IssuerPolicy:
+    """Everything the engine needs to know about one issuer.
+
+    ``key`` is the opaque routing key (the ``IssuerRef`` value). Endpoints are
+    browser-facing for ``authorization_endpoint``/``end_session_endpoint`` and
+    back-channel for the rest; ``internal_url`` rewrites a public URL found in
+    a discovery document to the base the backend should fetch it from.
     """
 
-    def __init__(self) -> None:
-        self._cache_lock = threading.Lock()
-        self._jwks_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+    key: str
+    client_id: str
+    authorization_endpoint: str
+    token_endpoint: str
+    #: ``""``: the issuer has no end-session endpoint, so logout is local only.
+    end_session_endpoint: str = ""
+    #: ``None``: read ``jwks_uri`` from ``discovery_url`` on every JWKS load.
+    jwks_uri: str | None = None
+    discovery_url: str | None = None
+    introspection_endpoint: str | None = None
+    userinfo_endpoint: str | None = None
+    revocation_endpoint: str | None = None
+    scopes: tuple[str, ...] = ("openid", "email", "profile")
+    authorize_params: Mapping[str, str] = field(default_factory=dict)
+    logout_params: Mapping[str, str] = field(default_factory=dict)
+    algorithms: tuple[str, ...] = SUPPORTED_ALGS
+    leeway_seconds: int = 0
+    #: ``True``: pick keys by ``kid``/``use``/``alg`` across RSA, EC and OKP
+    #: (and ``x5c``). ``False``: the first RSA key matching ``kid``.
+    strict_keys: bool = False
+    #: Minimum seconds between forced JWKS refetches for an unknown ``kid``.
+    jwks_refetch_cooldown: float = 0.0
+    client_auth: ClientAuth = _no_client_auth
+    internal_url: Callable[[str], str] = _identity
 
-    # --- hooks: override in a provider subclass -----------------------------
 
-    @abstractmethod
-    def discovery_url(self, realm: str) -> str:
-        """Container-internal OpenID discovery document URL for ``realm``."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def token_url(self, realm: str) -> str:
-        """Container-internal token endpoint URL for ``realm``."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def authorization_endpoint(self, realm: str) -> str:
-        """Browser-facing authorization endpoint URL for ``realm``, no query."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def logout_endpoint(self, realm: str) -> str:
-        """Browser-facing RP-initiated logout URL for ``realm``, no query, or
-        ``""`` if the issuer has no end-session endpoint."""
-        raise NotImplementedError
-
-    def internalize_url(self, url: str) -> str:
-        """Rewrite a public-facing URL (e.g. a discovery document's
-        ``jwks_uri``) to whatever base this client should actually fetch it
-        from. Identity by default -- override only if your deployment splits
-        a public base from a container-internal one (Keycloak's Docker
-        quirk; not part of the OIDC spec)."""
-        return url
-
-    @abstractmethod
-    def realm_from_issuer(self, issuer: str) -> str | None:
-        """Extract this provider's routing key (Keycloak: realm name) from
-        a verified ``iss`` claim, or ``None`` if it isn't shaped like one."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def issuer_is_allowed(self, issuer: str, *, realm: str) -> bool:
-        """Whether ``issuer`` is a trusted issuer for ``realm``."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def audience_is_allowed(self, payload: dict[str, Any]) -> bool:
-        """Whether a verified token payload's audience/``azp`` names a
-        client this provider accepts."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def client_id(self) -> str:
-        """This provider's OAuth client_id, for authorization-URL building
-        and as part of ``client_auth_params``."""
-        raise NotImplementedError
-
-    @abstractmethod
-    def client_auth_params(self) -> dict[str, str]:
-        """Extra client-authentication form fields for a token-endpoint
-        POST. Only ``client_secret_post`` is hoisted here (the one strategy
-        with a live caller) -- a provider needing ``private_key_jwt`` or
-        another RFC 7521/7523 strategy overrides this."""
-        raise NotImplementedError
-
-    def scopes(self, realm: str) -> tuple[str, ...]:
-        """OAuth scopes requested at login for ``realm``. Default ``openid
-        email profile``; e.g. Auth0 adds ``offline_access`` to receive refresh
-        tokens."""
-        del realm
-        return ("openid", "email", "profile")
-
-    def extra_authorize_params(self, realm: str) -> dict[str, str]:
-        """Extra authorization-request parameters for ``realm`` (e.g. Auth0's
-        ``audience`` / ``organization``). Default none."""
-        del realm
-        return {}
-
-    def supported_algorithms(self, realm: str) -> tuple[str, ...]:
-        """JWS algorithms accepted for tokens from ``realm``. Default
-        ``SUPPORTED_ALGS`` (RS256 only). Never include ``none`` or HS*."""
-        del realm
-        return SUPPORTED_ALGS
-
-    def leeway_seconds(self, realm: str) -> int:
-        """Clock-skew leeway for ``exp``/``iat``/``nbf``. Default 0."""
-        del realm
-        return 0
-
-    def client_id_for(self, realm: str) -> str:
-        """The OAuth client_id used for ``realm``. Default ``client_id()``;
-        a provider with a different client per issuer overrides this."""
-        del realm
-        return self.client_id()
-
-    def client_auth_for(self, realm: str) -> tuple[dict[str, str], dict[str, str]]:
-        """``(form fields, headers)`` authenticating the client at
-        ``realm``'s token endpoint. Default ``client_auth_params()`` in the
-        body and no headers; override for ``client_secret_basic`` (an RFC
-        6749 §2.3.1 ``Authorization`` header) or ``private_key_jwt``."""
-        del realm
-        return self.client_auth_params(), {}
-
-    def logout_params(self, realm: str) -> dict[str, str]:
-        """Extra RP-initiated logout parameters for ``realm`` (e.g.
-        ``client_id``), placed before ``id_token_hint`` and
-        ``post_logout_redirect_uri``. Default none."""
-        del realm
-        return {}
-
-    def signing_key(self, jwks: dict[str, Any], kid: str | None, alg: str):
-        """The verification key for a token's ``kid``/``alg`` from ``jwks``,
-        or ``None``. Default: ``_signing_key`` (first RSA key matching
-        ``kid``; JWK ``use``/``alg`` ignored)."""
-        del alg
-        return self._signing_key(jwks, kid)
+class OidcClient(ABC):
+    """Generic OIDC engine, driven by one ``IssuerPolicy`` per issuer."""
 
     #: TokenInvalid message for an issuer this client does not trust.
     untrusted_issuer_message = "Token issuer is not trusted"
 
-    # --- JWKS: fetch/cache/verify -- spec-defined, do not override ----------
+    def __init__(self) -> None:
+        self._cache_lock = threading.Lock()
+        self._jwks_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._jwks_forced_at: dict[str, float] = {}
+
+    # --- hooks ----------------------------------------------------------------
+
+    @abstractmethod
+    def policy(self, key: str) -> IssuerPolicy:
+        """The resolved policy for issuer ``key``."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def issuer_key(self, issuer: str) -> str | None:
+        """The issuer key a trusted ``iss`` value routes to, or ``None`` when
+        this client does not trust ``issuer``."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def audience_is_allowed(self, payload: dict[str, Any]) -> bool:
+        """Whether a verified access-token payload is meant for m8flow."""
+        raise NotImplementedError
+
+    # --- JWKS -------------------------------------------------------------------
 
     def reset_cache(self) -> None:
         with self._cache_lock:
             self._jwks_cache.clear()
+            self._jwks_forced_at.clear()
 
-    def _load_jwks(self, realm: str, *, force: bool = False) -> dict[str, Any]:
+    def _load_jwks(self, policy: IssuerPolicy, *, force: bool = False) -> dict[str, Any]:
+        key = policy.key
         now = time.monotonic()
         with self._cache_lock:
-            cached = self._jwks_cache.get(realm)
+            cached = self._jwks_cache.get(key)
             if cached is not None and not force:
                 expires_at, jwks = cached
                 if expires_at > now:
                     return jwks
         try:
-            discovery = requests.get(self.discovery_url(realm), timeout=_HTTP_TIMEOUT_SECONDS)
-            discovery.raise_for_status()
-            document = discovery.json()
-            jwks_uri = document.get("jwks_uri")
-            if not isinstance(jwks_uri, str) or not jwks_uri:
-                raise ProviderUnavailable(f"OpenID discovery for realm {realm!r} omitted jwks_uri")
-            jwks_response = requests.get(self.internalize_url(jwks_uri), timeout=_HTTP_TIMEOUT_SECONDS)
+            jwks_uri = policy.jwks_uri
+            if not jwks_uri:
+                discovery = requests.get(policy.discovery_url or "", timeout=_HTTP_TIMEOUT_SECONDS)
+                discovery.raise_for_status()
+                document = discovery.json()
+                jwks_uri = document.get("jwks_uri")
+                if not isinstance(jwks_uri, str) or not jwks_uri:
+                    raise ProviderUnavailable(f"OpenID discovery for realm {key!r} omitted jwks_uri")
+            jwks_response = requests.get(policy.internal_url(jwks_uri), timeout=_HTTP_TIMEOUT_SECONDS)
             jwks_response.raise_for_status()
             jwks = jwks_response.json()
-        except TokenInvalid:
-            raise
-        except ProviderUnavailable:
+        except (TokenInvalid, ProviderUnavailable):
             raise
         except Exception as exc:
-            raise ProviderUnavailable(f"Could not fetch JWKS for realm {realm!r}") from exc
+            raise ProviderUnavailable(f"Could not fetch JWKS for realm {key!r}") from exc
         if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list):
-            raise ProviderUnavailable(f"JWKS for realm {realm!r} is malformed")
+            raise ProviderUnavailable(f"JWKS for realm {key!r} is malformed")
         with self._cache_lock:
-            self._jwks_cache[realm] = (now + JWKS_CACHE_TTL_SECONDS, jwks)
+            self._jwks_cache[key] = (now + JWKS_CACHE_TTL_SECONDS, jwks)
         return jwks
+
+    def _key_for(self, policy: IssuerPolicy, kid: str | None, alg: str):
+        """The verification key for ``kid``/``alg``. An unknown ``kid`` forces
+        one JWKS refetch (key rotation), at most once per cooldown."""
+        key = self._select_key(policy, self._load_jwks(policy), kid, alg)
+        if key is not None:
+            return key
+        now = time.monotonic()
+        with self._cache_lock:
+            last = self._jwks_forced_at.get(policy.key)
+            if policy.jwks_refetch_cooldown and last is not None and now - last < policy.jwks_refetch_cooldown:
+                return None
+            self._jwks_forced_at[policy.key] = now
+        return self._select_key(policy, self._load_jwks(policy, force=True), kid, alg)
+
+    @classmethod
+    def _select_key(cls, policy: IssuerPolicy, jwks: dict[str, Any], kid: str | None, alg: str):
+        if policy.strict_keys:
+            return _strict_signing_key(jwks, kid, alg)
+        return cls._signing_key(jwks, kid)
 
     @staticmethod
     def _signing_key(jwks: dict[str, Any], kid: str | None):
@@ -228,14 +196,17 @@ class OidcClient(ABC):
             return RSAAlgorithm.from_jwk(json.dumps(jwk))
         return None
 
-    def verify_access_token(self, token: str) -> dict[str, Any]:
-        """Verify signature (JWKS), issuer, audience, and expiry. Return the
-        payload. Spec-defined pipeline; ``realm_from_issuer``/
-        ``issuer_is_allowed``/``audience_is_allowed`` are the only
-        vendor-shaped decisions inside it."""
+    # --- access tokens ----------------------------------------------------------
+
+    def _issuer_and_realm_allowed(self, issuer: str) -> bool:
+        return bool(self.issuer_key(issuer))
+
+    def _verified_jwt(self, token: str, *, audience: str | None = None) -> tuple[dict[str, Any], IssuerPolicy]:
+        """Signature, algorithm, expiry and issuer checks shared by access and
+        ID tokens. ``audience`` is checked by ``jwt.decode`` when given."""
         try:
             header = jwt.get_unverified_header(token)
-            # Routing only: peek at `iss` to pick the realm's JWKS. Nothing else is trusted
+            # Routing only: peek at `iss` to pick the issuer's JWKS. Nothing else is trusted
             # before the verified jwt.decode below checks signature, exp, issuer and audience.
             # nosemgrep: python.jwt.security.unverified-jwt-decode.unverified-jwt-decode
             unverified = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
@@ -243,64 +214,88 @@ class OidcClient(ABC):
             raise TokenInvalid("Token is malformed") from exc
 
         issuer = unverified.get("iss")
-        if not isinstance(issuer, str) or not self._issuer_and_realm_allowed(issuer):
+        key = self.issuer_key(issuer) if isinstance(issuer, str) else None
+        if not key:
             raise TokenInvalid(self.untrusted_issuer_message)
+        policy = self.policy(key)
 
-        realm = self.realm_from_issuer(issuer)
-        if realm is None:
-            raise TokenInvalid("Token issuer is missing a realm")
-
-        algorithms = self.supported_algorithms(realm)
         alg = header.get("alg")
-        if alg not in algorithms:
+        if alg not in policy.algorithms:
             raise TokenInvalid(f"Unsupported token algorithm {alg!r}")
 
         kid = header.get("kid") if isinstance(header.get("kid"), str) else None
-        jwks = self._load_jwks(realm)
-        key = self.signing_key(jwks, kid, alg)
-        if key is None:
-            jwks = self._load_jwks(realm, force=True)
-            key = self.signing_key(jwks, kid, alg)
-        if key is None:
+        signing_key = self._key_for(policy, kid, alg)
+        if signing_key is None:
             raise TokenInvalid("Token signing key was not found in JWKS")
 
+        options: dict[str, Any] = {"require": ["exp", "iss"], "verify_aud": audience is not None}
         try:
             payload = jwt.decode(
                 token,
-                key=key,
+                key=signing_key,
                 algorithms=[alg],
-                options={"require": ["exp", "iss"], "verify_aud": False},
-                leeway=self.leeway_seconds(realm),
+                options=options,
+                audience=audience,
+                leeway=policy.leeway_seconds,
             )
         except jwt.ExpiredSignatureError as exc:
             raise TokenInvalid("Token has expired") from exc
         except jwt.InvalidIssuerError as exc:
             raise TokenInvalid("Token issuer is invalid") from exc
+        except jwt.InvalidAudienceError as exc:
+            raise TokenInvalid("Token audience does not match the configured client") from exc
         except jwt.PyJWTError as exc:
             raise TokenInvalid("Token signature verification failed") from exc
 
+        # jwt.decode is not given issuer= (public and internal bases both
+        # occur), so repeat the routing check on the verified payload.
+        verified_iss = payload.get("iss")
+        if not isinstance(verified_iss, str) or self.issuer_key(verified_iss) != key:
+            raise TokenInvalid(self.untrusted_issuer_message)
+        return payload, policy
+
+    def verify_access_token(self, token: str) -> dict[str, Any]:
+        """Verify signature (JWKS), issuer, audience and expiry; return the payload."""
+        payload, _ = self._verified_jwt(token)
         if not self.audience_is_allowed(payload):
             raise TokenInvalid("Token audience does not match the configured client")
-
-        # jwt.decode does not re-check iss against our allow-list (verify_aud
-        # is disabled, and issuer= isn't passed since public vs. internal
-        # bases both occur). Repeat the check on the verified payload.
-        verified_iss = payload.get("iss")
-        if not isinstance(verified_iss, str) or not self._issuer_and_realm_allowed(verified_iss):
-            raise TokenInvalid(self.untrusted_issuer_message)
         return payload
 
-    def _issuer_and_realm_allowed(self, issuer: str) -> bool:
-        realm = self.realm_from_issuer(issuer)
-        if not realm:
-            return False
-        return self.issuer_is_allowed(issuer, realm=realm)
+    def verify_id_token(
+        self,
+        token: str,
+        *,
+        key: str,
+        nonce: str | None,
+        access_token: str | None = None,
+    ) -> dict[str, Any]:
+        """OIDC Core §3.1.3.7: signature, ``iss``, ``aud`` contains the client,
+        ``azp``, ``exp``, ``iat``, ``nonce`` and, when present, ``at_hash``."""
+        policy = self.policy(key)
+        payload, verified_policy = self._verified_jwt(token, audience=policy.client_id)
+        if verified_policy.key != key:
+            raise TokenInvalid("ID token was issued by another issuer")
+        for claim in ("sub", "iat"):
+            if claim not in payload:
+                raise TokenInvalid(f"ID token has no {claim}")
+        aud = payload.get("aud")
+        azp = payload.get("azp")
+        if (isinstance(aud, list) and len(aud) > 1 or azp is not None) and azp != policy.client_id:
+            raise TokenInvalid("ID token azp does not match the configured client")
+        if nonce is not None and payload.get("nonce") != nonce:
+            raise TokenInvalid("ID token nonce does not match the login attempt")
+        at_hash = payload.get("at_hash")
+        if access_token and isinstance(at_hash, str):
+            expected = _token_hash(access_token, jwt.get_unverified_header(token).get("alg"))
+            if expected is not None and expected != at_hash:
+                raise TokenInvalid("ID token at_hash does not match the access token")
+        return payload
 
-    # --- token endpoint: authorization_code / refresh grants ----------------
+    # --- token endpoint ---------------------------------------------------------
 
-    def _post_token(self, realm: str, data: dict[str, str], *, failure_log: str) -> TokenSet:
-        url = self.token_url(realm)
-        auth_fields, auth_headers = self.client_auth_for(realm)
+    def _post_token(self, policy: IssuerPolicy, data: dict[str, str], *, failure_log: str) -> TokenSet:
+        url = policy.token_endpoint
+        auth_fields, auth_headers = policy.client_auth(url)
         try:
             response = requests.post(
                 url,
@@ -314,7 +309,7 @@ class OidcClient(ABC):
             logger.warning(
                 "OIDC %s failed: realm=%s status=%s body=%s",
                 failure_log,
-                realm,
+                policy.key,
                 response.status_code,
                 response.text[:500],
             )
@@ -342,45 +337,115 @@ class OidcClient(ABC):
             refresh_expires_in=int(refresh_expires_in) if refresh_expires_in is not None else None,
         )
 
-    def exchange_authorization_code(self, *, realm: str, code: str, redirect_uri: str) -> TokenSet:
+    def exchange_authorization_code(
+        self,
+        *,
+        realm: str,
+        code: str,
+        redirect_uri: str,
+        code_verifier: str | None = None,
+    ) -> TokenSet:
         data = {
             "grant_type": "authorization_code",
             "code": code,
             "redirect_uri": redirect_uri,
         }
-        return self._post_token(realm, data, failure_log="authorization-code exchange")
+        if code_verifier:
+            data["code_verifier"] = code_verifier
+        return self._post_token(self.policy(realm), data, failure_log="authorization-code exchange")
 
     def refresh_tokens(self, *, realm: str, refresh_token: str) -> TokenSet:
         data = {
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
         }
-        return self._post_token(realm, data, failure_log="refresh")
+        return self._post_token(self.policy(realm), data, failure_log="refresh")
 
-    # --- authorization / logout URL building --------------------------------
+    def revoke_token(self, *, realm: str, token: str, token_type_hint: str = "refresh_token") -> bool:
+        """RFC 7009 revocation. ``False`` when the issuer has no revocation
+        endpoint or the call failed; never raises."""
+        policy = self.policy(realm)
+        if not policy.revocation_endpoint:
+            return False
+        fields, headers = policy.client_auth(policy.revocation_endpoint)
+        try:
+            response = requests.post(
+                policy.revocation_endpoint,
+                data={"token": token, "token_type_hint": token_type_hint, **fields},
+                headers={"Content-Type": "application/x-www-form-urlencoded", **headers},
+                timeout=_HTTP_TIMEOUT_SECONDS,
+            )
+        except requests.RequestException:
+            logger.warning("OIDC revocation request failed: realm=%s", policy.key)
+            return False
+        return bool(response.ok)
 
-    def build_authorization_url(self, *, realm: str, redirect_uri: str, state: str, prompt: str | None = None) -> str:
+    def userinfo(self, *, realm: str, access_token: str) -> dict[str, Any]:
+        """The OIDC userinfo response for ``access_token``. Raises
+        ``TokenInvalid`` when the issuer rejects the token."""
+        policy = self.policy(realm)
+        if not policy.userinfo_endpoint:
+            raise ProviderUnavailable(f"Issuer {policy.key!r} has no userinfo endpoint")
+        try:
+            response = requests.get(
+                policy.userinfo_endpoint,
+                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+                timeout=_HTTP_TIMEOUT_SECONDS,
+            )
+        except requests.RequestException as exc:
+            raise ProviderUnavailable("userinfo request failed") from exc
+        if response.status_code >= 500:
+            raise ProviderUnavailable(f"userinfo failed with HTTP {response.status_code}")
+        if not response.ok:
+            raise TokenInvalid("userinfo rejected the token")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise TokenInvalid("userinfo returned non-JSON") from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("sub"), str) or not payload["sub"]:
+            raise TokenInvalid("userinfo response has no sub")
+        return payload
+
+    # --- authorization / logout URLs --------------------------------------------
+
+    def build_authorization_url(
+        self,
+        *,
+        realm: str,
+        redirect_uri: str,
+        state: str,
+        prompt: str | None = None,
+        nonce: str | None = None,
+        code_challenge: str | None = None,
+        extra_params: Mapping[str, str] | None = None,
+    ) -> str:
+        policy = self.policy(realm)
         params: dict[str, str] = {
-            "client_id": self.client_id_for(realm),
+            "client_id": policy.client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": " ".join(self.scopes(realm)),
+            "scope": " ".join(policy.scopes),
             "state": state,
         }
         if prompt:
             params["prompt"] = prompt
-        for key, value in self.extra_authorize_params(realm).items():
+        if nonce:
+            params["nonce"] = nonce
+        if code_challenge:
+            params["code_challenge"] = code_challenge
+            params["code_challenge_method"] = "S256"
+        for key, value in {**policy.authorize_params, **(extra_params or {})}.items():
             params.setdefault(key, value)
-        return f"{self.authorization_endpoint(realm)}?{urlencode(params)}"
+        return f"{policy.authorization_endpoint}?{urlencode(params)}"
 
     def build_logout_url(self, *, realm: str, redirect_uri: str | None = None, id_token_hint: str | None = None) -> str:
-        """RP-initiated logout at ``realm``'s end-session endpoint. When
-        ``logout_endpoint`` returns ``""`` (the issuer has none), logout is
+        """RP-initiated logout. Without an end-session endpoint, logout is
         local only: straight back to ``redirect_uri``."""
-        endpoint = self.logout_endpoint(realm)
+        policy = self.policy(realm)
+        endpoint = policy.end_session_endpoint
         if not endpoint:
             return redirect_uri or "/"
-        params: dict[str, str] = dict(self.logout_params(realm))
+        params: dict[str, str] = dict(policy.logout_params)
         if id_token_hint:
             params["id_token_hint"] = id_token_hint
         if redirect_uri:
@@ -390,12 +455,54 @@ class OidcClient(ABC):
         return f"{endpoint}?{urlencode(params)}"
 
 
+def _strict_signing_key(jwks: dict[str, Any], kid: str | None, alg: str):
+    """A key for ``alg`` filtered on ``kid``, ``use`` and ``alg``; any key
+    type PyJWT supports, falling back to the first ``x5c`` certificate."""
+    for jwk in jwks.get("keys") or []:
+        if not isinstance(jwk, dict):
+            continue
+        if kid is not None and jwk.get("kid") != kid:
+            continue
+        if jwk.get("use") not in (None, "sig"):
+            continue
+        if jwk.get("alg") not in (None, alg):
+            continue
+        try:
+            return PyJWK(jwk, algorithm=alg).key
+        except (jwt.PyJWTError, ValueError, TypeError, KeyError):
+            pass
+        key = _x5c_key(jwk)
+        if key is not None:
+            return key
+    return None
+
+
+def _x5c_key(jwk: Mapping[str, Any]):
+    chain = jwk.get("x5c")
+    if not isinstance(chain, list) or not chain or not isinstance(chain[0], str):
+        return None
+    try:
+        from cryptography import x509
+
+        return x509.load_der_x509_certificate(base64.b64decode(chain[0])).public_key()
+    except Exception:
+        return None
+
+
+_HASHES = {"256": hashlib.sha256, "384": hashlib.sha384, "512": hashlib.sha512}
+
+
+def _token_hash(token: str, alg: Any) -> str | None:
+    """OIDC Core §3.1.3.6 ``at_hash``: left half of the hash used by ``alg``."""
+    if not isinstance(alg, str) or alg[-3:] not in _HASHES or alg[:2] not in ("RS", "PS", "ES", "HS"):
+        return None
+    digest = _HASHES[alg[-3:]](token.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest[: len(digest) // 2]).rstrip(b"=").decode("ascii")
+
+
 class OidcAuthProvider(AuthProvider):
     """``AuthProvider`` realized on top of an ``OidcClient``. Subclass and
-    implement ``map_claims`` (translate a verified payload into
-    ``VerifiedClaims``) plus whatever self-description/directory/capability
-    methods your provider needs -- every session/verify method is already
-    handled here."""
+    implement ``map_claims``; every session and verification method is here."""
 
     def __init__(self, client: OidcClient) -> None:
         self._oidc = client
@@ -408,15 +515,83 @@ class OidcAuthProvider(AuthProvider):
         issuer: IssuerRef,
         nonce: str | None = None,
         prompt: str | None = None,
+        code_challenge: str | None = None,
     ) -> str:
-        del nonce  # stored by the host in state/cookie; not sent to the IdP today
-        return self._oidc.build_authorization_url(realm=issuer.value, redirect_uri=redirect_uri, state=state, prompt=prompt)
+        return self._oidc.build_authorization_url(
+            realm=issuer.value,
+            redirect_uri=redirect_uri,
+            state=state,
+            prompt=prompt,
+            # Without login hardening the nonce is the host's own CSRF binding
+            # and was never sent to the IdP; keep it that way.
+            nonce=nonce if self.login_hardening else None,
+            code_challenge=code_challenge,
+            extra_params=self.tenant_authorize_params(None),
+        )
 
-    def exchange_code(self, *, code: str, redirect_uri: str, issuer: IssuerRef) -> TokenSet:
-        return self._oidc.exchange_authorization_code(realm=issuer.value, code=code, redirect_uri=redirect_uri)
+    def build_tenant_login_url(
+        self,
+        *,
+        redirect_uri: str,
+        state: str,
+        issuer: IssuerRef,
+        tenant_ref: TenantRef,
+        nonce: str | None = None,
+        code_challenge: str | None = None,
+    ) -> str:
+        params = self.tenant_authorize_params(tenant_ref)
+        if params is None:
+            return super().build_tenant_login_url(
+                redirect_uri=redirect_uri, state=state, issuer=issuer, tenant_ref=tenant_ref
+            )
+        return self._oidc.build_authorization_url(
+            realm=issuer.value,
+            redirect_uri=redirect_uri,
+            state=state,
+            nonce=nonce if self.login_hardening else None,
+            code_challenge=code_challenge,
+            extra_params=params,
+        )
+
+    def tenant_authorize_params(self, tenant_ref: TenantRef | None) -> dict[str, str] | None:
+        """Authorization-request parameters that bind a token to
+        ``tenant_ref`` (Auth0: ``organization``). ``None`` when this provider
+        can't request a tenant-bound token. Called with ``None`` for an
+        ordinary login, where the default adds nothing."""
+        del tenant_ref
+        return None
+
+    def exchange_code(
+        self,
+        *,
+        code: str,
+        redirect_uri: str,
+        issuer: IssuerRef,
+        code_verifier: str | None = None,
+        nonce: str | None = None,
+        callback_issuer: str | None = None,
+    ) -> TokenSet:
+        """Exchange ``code``. With ``nonce``, the response must carry an ID
+        token, which is validated (OIDC Core §3.1.3.7). With
+        ``callback_issuer`` (RFC 9207 ``iss``), it must name ``issuer``."""
+        if callback_issuer is not None and self._oidc.issuer_key(callback_issuer) != issuer.value:
+            raise TokenInvalid("Authorization response issuer does not match the login attempt")
+        tokens = self._oidc.exchange_authorization_code(
+            realm=issuer.value, code=code, redirect_uri=redirect_uri, code_verifier=code_verifier
+        )
+        if nonce is not None:
+            if not tokens.id_token:
+                raise TokenInvalid("OIDC provider did not return an ID token")
+            self._oidc.verify_id_token(
+                tokens.id_token, key=issuer.value, nonce=nonce, access_token=tokens.access_token
+            )
+        return tokens
 
     def refresh(self, *, refresh_token: str, issuer: IssuerRef) -> TokenSet:
         return self._oidc.refresh_tokens(realm=issuer.value, refresh_token=refresh_token)
+
+    def revoke_refresh_token(self, *, refresh_token: str, issuer: IssuerRef) -> bool:
+        return self._oidc.revoke_token(realm=issuer.value, token=refresh_token)
 
     def build_logout_url(
         self,
@@ -432,7 +607,7 @@ class OidcAuthProvider(AuthProvider):
 
     def claims_from_payload(self, payload: dict[str, Any]) -> VerifiedClaims:
         """``map_claims`` plus the host's trust policy, for a payload already
-        verified by any means (JWT signature, RFC 7662 introspection)."""
+        verified by any means (JWT signature, RFC 7662 introspection, userinfo)."""
         try:
             claims = self.map_claims(payload)
         except ValueError as exc:
@@ -440,11 +615,9 @@ class OidcAuthProvider(AuthProvider):
         return enforce_trust_policy(claims, claims.trust_domain or self.trust_domain(claims))
 
     def authorization_endpoint_url(self, issuer: IssuerRef) -> str:
-        return self._oidc.authorization_endpoint(issuer.value)
+        return self._oidc.policy(issuer.value).authorization_endpoint
 
     @abstractmethod
     def map_claims(self, payload: dict[str, Any]) -> VerifiedClaims:
-        """Translate a verified token payload into ``VerifiedClaims``. Every
-        provider's own vocabulary (organization claims, group-to-role
-        translation, ...) lives here, never in ``OidcClient``."""
+        """Translate a verified token payload into ``VerifiedClaims``."""
         raise NotImplementedError

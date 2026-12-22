@@ -60,7 +60,7 @@ The example provider uses the following package layout:
 integrations/auth/example_keycloak/
 ├── __init__.py
 ├── settings.py      # typed settings, built from AuthSettings.raw
-├── oidc.py          # OidcClient subclass: URLs, issuer + audience rules, client auth
+├── oidc.py          # OidcClient subclass: IssuerPolicy per realm, issuer + audience rules
 ├── directory.py     # Admin API calls (user lookup, memberships, attribute writes)
 └── provider.py      # the AuthProvider subclass
 ```
@@ -130,10 +130,16 @@ of the environment; your settings class is the only place that interprets it.
 ## The OIDC client
 
 `base/oidc.py::OidcClient` already implements discovery, JWKS caching,
-signature verification, and the authorization-code and refresh grants. You
-only fill in the hooks. Keycloak's routing key (the `realm` argument everywhere) is the
-realm name, which is also what `IssuerRef.value` carries. The client looks like
-this:
+signature verification, the authorization-code and refresh grants, PKCE and
+nonce on the authorization request, ID-token validation, userinfo and
+revocation. Everything that differs between identity providers is data: an
+`IssuerPolicy` per issuer. A client implements three hooks:
+
+- `policy(key)`: the `IssuerPolicy` for an issuer key (Keycloak's key is the
+  realm name, which is also what `IssuerRef.value` carries);
+- `issuer_key(iss)`: the key a trusted `iss` routes to, or `None` for an
+  issuer you don't trust;
+- `audience_is_allowed(payload)`: whether an access token is meant for m8flow.
 
 ```python
 # integrations/auth/example_keycloak/oidc.py
@@ -142,77 +148,90 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlparse
 
-from m8flow_backend.integrations.auth.base.oidc import OidcClient
+from m8flow_backend.integrations.auth.base.oidc import IssuerPolicy, OidcClient
 from m8flow_backend.integrations.auth.example_keycloak.settings import ExampleKeycloakSettings
 
 
 class ExampleKeycloakOidcClient(OidcClient):
+    untrusted_issuer_message = "Token issuer is not a configured realm"
+
     def __init__(self, settings: ExampleKeycloakSettings) -> None:
         super().__init__()
         self._s = settings
 
-    # --- URLs: back-channel calls use the internal base, browser URLs the public one
-    def discovery_url(self, realm: str) -> str:
-        return f"{self._s.internal_base}/realms/{realm}/.well-known/openid-configuration"
+    def policy(self, key: str) -> IssuerPolicy:
+        public, internal = self._s.public_base, self._s.internal_base
+        return IssuerPolicy(
+            key=key,
+            client_id=self._s.client_id,
+            # Browser URLs use the public base; back-channel calls the internal one.
+            authorization_endpoint=f"{public}/realms/{key}/protocol/openid-connect/auth",
+            end_session_endpoint=f"{public}/realms/{key}/protocol/openid-connect/logout",
+            token_endpoint=f"{internal}/realms/{key}/protocol/openid-connect/token",
+            discovery_url=f"{internal}/realms/{key}/.well-known/openid-configuration",
+            # Discovery returns public URLs (jwks_uri); fetch them via the internal base.
+            internal_url=lambda url: internal + url[len(public):] if url.startswith(public) else url,
+            client_auth=lambda endpoint: (
+                {"client_id": self._s.client_id, "client_secret": self._s.client_secret},
+                {},
+            ),
+            logout_params={"client_id": self._s.client_id},
+        )
 
-    def token_url(self, realm: str) -> str:
-        return f"{self._s.internal_base}/realms/{realm}/protocol/openid-connect/token"
-
-    def authorization_endpoint(self, realm: str) -> str:
-        return f"{self._s.public_base}/realms/{realm}/protocol/openid-connect/auth"
-
-    def logout_endpoint(self, realm: str) -> str:
-        return f"{self._s.public_base}/realms/{realm}/protocol/openid-connect/logout"
-
-    def internalize_url(self, url: str) -> str:
-        # Discovery returns public URLs (jwks_uri); fetch them via the internal base.
-        if url.startswith(self._s.public_base):
-            return self._s.internal_base + url[len(self._s.public_base):]
-        return url
-
-    # --- trust: an explicit allow-list, checked before any key is fetched
-    def realm_from_issuer(self, issuer: str) -> str | None:
+    @staticmethod
+    def realm_from_issuer(issuer: str) -> str | None:
         parts = [p for p in urlparse(issuer).path.split("/") if p]
         return parts[1] if len(parts) >= 2 and parts[0] == "realms" else None
 
-    def issuer_is_allowed(self, issuer: str, *, realm: str) -> bool:
+    # --- trust: an explicit allow-list, checked before any key is fetched
+    def issuer_key(self, issuer: str) -> str | None:
+        realm = self.realm_from_issuer(issuer)
         if realm not in {self._s.shared_realm, self._s.master_realm}:
-            return False
+            return None
         allowed = {f"{base}/realms/{realm}" for base in (self._s.public_base, self._s.internal_base)}
-        return issuer.rstrip("/") in allowed
+        return realm if issuer.rstrip("/") in allowed else None
 
     def audience_is_allowed(self, payload: dict[str, Any]) -> bool:
         aud = payload.get("aud")
         audiences = set(aud) if isinstance(aud, list) else {aud}
         return payload.get("azp") == self._s.client_id or self._s.client_id in audiences
-
-    # --- client authentication for the token endpoint (client_secret_post)
-    def client_id(self) -> str:
-        return self._s.client_id
-
-    def client_auth_params(self) -> dict[str, str]:
-        return {"client_id": self._s.client_id, "client_secret": self._s.client_secret}
 ```
 
-The hooks above are required (`internalize_url` is optional; its default
-returns the URL unchanged). The following hooks have defaults that keep the
-built-in Keycloak provider's behaviour; override them when your IdP differs:
+`IssuerPolicy` fields with defaults:
 
-| Hook | Default | Override it to... |
+| Field | Default | Set it to... |
 |---|---|---|
-| `scopes(realm)` | `openid email profile` | request more scopes, such as `offline_access` for refresh tokens. |
-| `extra_authorize_params(realm)` | none | add sign-in parameters, such as Auth0's `audience` and `organization`. |
-| `client_id_for(realm)` | `client_id()` | use a different client per issuer. |
-| `client_auth_for(realm)` | `(client_auth_params(), {})` | choose the client authentication method per issuer: an `Authorization: Basic` header for `client_secret_basic`, or `private_key_jwt`. |
-| `logout_params(realm)` | none | add logout parameters, such as `client_id`. Return `""` from `logout_endpoint` when the issuer has no end-session endpoint, and logout is local only. |
-| `supported_algorithms(realm)` | `RS256` only | accept other asymmetric algorithms, such as `ES256`. Never `none` or `HS*`. |
-| `leeway_seconds(realm)` | `0` | tolerate clock difference when checking `exp`, `iat`, and `nbf`. |
-| `signing_key(jwks, kid, alg)` | first RSA key matching `kid` | filter keys on `use` and `alg`, or support EC and OKP keys. |
-| `untrusted_issuer_message` | `Token issuer is not trusted` | name your IdP in the `TokenInvalid` message for an untrusted issuer. |
+| `scopes` | `openid email profile` | request more scopes, such as `offline_access` for refresh tokens. |
+| `authorize_params` | none | add sign-in parameters, such as Auth0's `audience`. |
+| `logout_params` | none | add logout parameters, such as `client_id`. Leave `end_session_endpoint` empty when the issuer has none, and logout is local only. |
+| `jwks_uri` | read from `discovery_url` | a fixed JWKS URL. |
+| `introspection_endpoint`, `userinfo_endpoint`, `revocation_endpoint` | none | enable RFC 7662 introspection, userinfo and RFC 7009 revocation. |
+| `algorithms` | `RS256` only | accept other asymmetric algorithms, such as `ES256`. Never `none` or `HS*`. |
+| `leeway_seconds` | `0` | tolerate clock difference when checking `exp`, `iat`, and `nbf`. |
+| `strict_keys` | `False` (first RSA key matching `kid`) | `True` to filter keys on `use` and `alg` and accept EC, OKP and `x5c` keys. |
+| `jwks_refetch_cooldown` | `0` | limit forced JWKS refetches for unknown key IDs. |
+| `client_auth` | no credentials | a callable `(endpoint) -> (form fields, headers)`: `client_secret_post`, an `Authorization: Basic` header, or a `private_key_jwt` assertion for that endpoint. |
+| `internal_url` | unchanged | rewrite public URLs from discovery to a back-channel base. |
 
-The generic provider's client, `oidc/client.py::GenericOidcClient`, overrides
-most of them and is a worked example of discovery-sourced endpoints, a
-required audience, ID-token refusal, and key filtering.
+A provider that binds tokens to a tenant at sign-in (Auth0 Organizations)
+overrides `OidcAuthProvider.tenant_authorize_params(tenant_ref)` to return
+the parameters, such as `{"organization": org_id}`.
+
+The generic provider's client, `oidc/client.py::GenericOidcClient`, builds
+its policies from each issuer's discovery document and is a worked example
+of discovery-sourced endpoints, a required audience, ID-token refusal, and
+key filtering.
+
+### Sign-in hardening
+
+`AuthProvider.login_hardening` decides how the host runs the browser
+sign-in (`core/login.py::LoginFlow`). When it is `True`, the host sends PKCE
+and a nonce, signs `state`, keeps the verifier and nonce in a signed cookie,
+passes `code_verifier`, `nonce` and the callback `iss` to `exchange_code`,
+and accepts only `known_issuers()` as sign-in hints. `OidcAuthProvider`
+validates the ID token whenever it receives a nonce. Return `True` for a new
+provider; the built-in Keycloak provider returns `False` unless
+`M8FLOW_AUTH_LOGIN_HARDENING` is set.
 
 Note the trust rules: this example is stricter than the built-in provider's
 default (the equivalent of `M8FLOW_AUTH_STRICT_ISSUERS=true`). Start strict.
@@ -396,12 +415,12 @@ class ExampleKeycloakOrgsProvider(OidcAuthProvider):
 
     def trust_domain(self, claims: VerifiedClaims) -> TrustDomain:
         # The one trust fact; is_master_issuer derives from it.
-        realm = self._client.realm_from_issuer(claims.issuer)
+        realm = self._client.issuer_key(claims.issuer)
         return TrustDomain.PLATFORM if realm == self._s.master_realm else TrustDomain.SHARED
 
     # --- verification ------------------------------------------------------
     def map_claims(self, payload: dict[str, Any]) -> VerifiedClaims:
-        realm = self._client.realm_from_issuer(str(payload.get("iss") or ""))
+        realm = self._client.issuer_key(str(payload.get("iss") or ""))
         domain = TrustDomain.PLATFORM if realm == self._s.master_realm else TrustDomain.SHARED
         return map_keycloak_claims(payload, trust_domain=domain, realm=realm)
 
@@ -545,7 +564,7 @@ class ExampleKeycloakRealmPerTenantProvider(ExampleKeycloakOrgsProvider):
         return SwitchMode.REAUTHENTICATE
 
     def trust_domain(self, claims: VerifiedClaims) -> TrustDomain:
-        realm = self._client.realm_from_issuer(claims.issuer)
+        realm = self._client.issuer_key(claims.issuer)
         return TrustDomain.PLATFORM if realm == self._s.master_realm else TrustDomain.TENANT
 
     def map_claims(self, payload):
@@ -563,7 +582,7 @@ class ExampleKeycloakRealmPerTenantProvider(ExampleKeycloakOrgsProvider):
         )
 ```
 
-`issuer_is_allowed` must also accept a tenant realm only if a tenant row with
+`issuer_key` must also accept a tenant realm only if a tenant row with
 that alias exists.
 
 **Not yet supported by the host:** `REAUTHENTICATE` is declared, but

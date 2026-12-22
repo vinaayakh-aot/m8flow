@@ -1,11 +1,11 @@
 """An in-memory Auth0 Management API v2, for tests of the ``auth0`` provider.
 
-Install it over ``requests.request`` (the Management API client's only HTTP
-entry point); ``FakeOidcIssuer`` keeps ``requests.get``/``requests.post`` for
-the sign-in side::
+Install it over the Management API client's only HTTP entry point
+(``management._send``); ``FakeOidcIssuer`` keeps ``requests.get``/``requests.post``
+for the sign-in side::
 
     mgmt = FakeAuth0Management("tenant.auth0.example")
-    monkeypatch.setattr("requests.request", mgmt.request)
+    mgmt.install(monkeypatch)
 
 It implements the endpoints ``auth0/directory.py`` calls, with Auth0's paging
 shape (``include_totals``) and a small Lucene subset for ``GET /users``.
@@ -92,6 +92,13 @@ class FakeAuth0Management:
 
     # --- HTTP ------------------------------------------------------------
 
+    def install(self, monkeypatch: Any) -> None:
+        """Serve every Auth0 Management API client's HTTP calls from this fake."""
+        monkeypatch.setattr(
+            "m8flow_backend.integrations.auth.auth0.management._send",
+            lambda _session, method, url, **kwargs: self.request(method, url, **kwargs),
+        )
+
     def request(self, method: str, url: str, params: Any = None, json: Any = None, headers: Any = None,
                 timeout: Any = None, **kwargs: Any) -> _Response:
         method = method.upper()
@@ -119,6 +126,7 @@ class FakeAuth0Management:
             "organizations": self._organizations,
             "roles": self._roles,
             "connections": self._connections,
+            "users-by-email": self._users_by_email,
         }.get(seg[0])
         if handler is None:
             return _Response(404, {"message": "not found"})
@@ -133,6 +141,10 @@ class FakeAuth0Management:
         return _Response(200, chunk)
 
     # users
+    def _users_by_email(self, method: str, rest: list[str], params: dict[str, Any], body: Any) -> _Response:
+        email = str(params.get("email") or "").lower()
+        return _Response(200, [u for u in self.users.values() if str(u.get("email") or "").lower() == email])
+
     def _users(self, method: str, rest: list[str], params: dict[str, Any], body: Any) -> _Response:
         if not rest and method == "GET":
             return self._page(sorted(self._search(str(params.get("q") or "")), key=lambda u: u["user_id"]),
@@ -142,6 +154,8 @@ class FakeAuth0Management:
                 return _Response(409, {"message": "The user already exists."})
             user = self.add_user(body["username"], email=body.get("email"))
             user["email_verified"] = bool(body.get("email_verified"))
+            if body.get("app_metadata"):
+                user["app_metadata"] = dict(body["app_metadata"])
             return _Response(201, user)
         user = self.users.get(rest[0])
         if user is None:
@@ -169,7 +183,10 @@ class FakeAuth0Management:
         for clause in q.split(" OR "):
             field_name, _, value = clause.partition(":")
             for user in self.users.values():
-                current = str(user.get(field_name) or "")
+                current: Any = user
+                for part in field_name.split("."):
+                    current = current.get(part) if isinstance(current, dict) else None
+                current = str(current or "")
                 if value.endswith("*"):
                     hit = current.lower().startswith(value[:-1].lower())
                 else:

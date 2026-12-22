@@ -185,6 +185,9 @@ paths:
                     enum: [platform, shared, tenant]
                   is_platform_session:
                     type: boolean
+                  is_super_admin:
+                    type: boolean
+                    description: The verified token grants super-admin (only from a platform issuer for oidc/auth0).
                   selected_tenant:
                     type: string
                     nullable: true

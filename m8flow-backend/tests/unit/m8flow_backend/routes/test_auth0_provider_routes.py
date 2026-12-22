@@ -27,7 +27,7 @@ def idp(monkeypatch):
     mgmt = FakeAuth0Management("acme-mgmt.auth0.example", api_identifier=fake.audience)
     monkeypatch.setattr("requests.get", fake.get)
     monkeypatch.setattr("requests.post", fake.post)
-    monkeypatch.setattr("requests.request", mgmt.request)
+    mgmt.install(monkeypatch)
     for name, value in {
         "M8FLOW_AUTH_PROVIDER": "auth0",
         "M8FLOW_OIDC_ISSUER": _ISSUER,

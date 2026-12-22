@@ -20,7 +20,7 @@ JWT access token for the m8flow API.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlencode, urlparse
 
 from m8flow_backend.integrations.auth.oidc.settings import OidcConfigurationError, OidcSettings
@@ -84,7 +84,11 @@ class Auth0Settings:
         audiences = [a.strip() for a in get("M8FLOW_OIDC_AUDIENCES").split(",") if a.strip()]
         if audiences and not get("M8FLOW_OIDC_AUTHORIZE_PARAMS"):
             oidc_env["M8FLOW_OIDC_AUTHORIZE_PARAMS"] = urlencode({"audience": audiences[0]})
-        oidc = OidcSettings.from_env(oidc_env)
+        # The platform issuer (a second Auth0 tenant) issues tokens for the
+        # same m8flow API, so it needs the same audience on authorize.
+        if audiences and get("M8FLOW_OIDC_PLATFORM_ISSUER") and not get("M8FLOW_OIDC_PLATFORM_AUTHORIZE_PARAMS"):
+            oidc_env["M8FLOW_OIDC_PLATFORM_AUTHORIZE_PARAMS"] = urlencode({"audience": audiences[0]})
+        oidc = _with_auth0_logout(OidcSettings.from_env(oidc_env))
 
         domain = get("M8FLOW_AUTH0_DOMAIN") or (urlparse(oidc.default_issuer.issuer).hostname or "")
         if not domain:
@@ -101,3 +105,17 @@ class Auth0Settings:
             api_identifier=api_identifier,
             claim_namespace=get("M8FLOW_AUTH0_CLAIM_NAMESPACE", DEFAULT_CLAIM_NAMESPACE).rstrip("/"),
         )
+
+
+def _with_auth0_logout(oidc: OidcSettings) -> OidcSettings:
+    """Every Auth0 tenant serves RP-initiated logout at ``/oidc/logout``, but
+    discovery only advertises it when the tenant's "RP-Initiated Logout End
+    Session Endpoint Discovery" setting is on. Default to it so sign-out ends
+    the Auth0 session either way."""
+    issuers = tuple(
+        config
+        if config.end_session_endpoint or config.is_template
+        else replace(config, end_session_endpoint=f"{config.issuer.rstrip('/')}/oidc/logout")
+        for config in oidc.issuers
+    )
+    return replace(oidc, issuers=issuers)

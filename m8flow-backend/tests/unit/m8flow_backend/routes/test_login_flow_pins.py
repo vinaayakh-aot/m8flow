@@ -45,6 +45,7 @@ def _keycloak_env(monkeypatch):
     monkeypatch.delenv("M8FLOW_AUTH_STRICT_ISSUERS", raising=False)
     monkeypatch.delenv("M8FLOW_KEYCLOAK_TRUSTED_REALMS", raising=False)
     monkeypatch.delenv("M8FLOW_KEYCLOAK_ADDITIONAL_LOGOUT_REDIRECT_URIS", raising=False)
+    monkeypatch.delenv("M8FLOW_AUTH_ADDITIONAL_LOGOUT_REDIRECT_URIS", raising=False)
     reset_keycloak_settings()
     reset_jwks_cache()
     yield
@@ -392,6 +393,14 @@ def test_logout_redirect_allow_list_includes_additional_logout_redirect_uris(cli
     response = client.get("/v1.0/logout", query_string={"redirect_url": "https://two.example/after"})
 
     assert response.headers["Location"] == "https://two.example/after"
+
+
+def test_logout_redirect_allow_list_reads_the_provider_neutral_variable(client, monkeypatch):
+    monkeypatch.setenv("M8FLOW_AUTH_ADDITIONAL_LOGOUT_REDIRECT_URIS", "https://ops.example")
+
+    response = client.get("/v1.0/logout", query_string={"redirect_url": "https://ops.example/after"})
+
+    assert response.headers["Location"] == "https://ops.example/after"
 
 
 # --- logout active-tenant cleanup with a real Keycloak-signed ID token ------

@@ -517,6 +517,7 @@ def test_session_view_is_provider_neutral():
         "email": "e@x",
         "trust_domain": "shared",
         "is_platform_session": False,
+        "is_super_admin": False,
         "selected_tenant": "t1",
         "token_active_tenant": {"id": "t1", "alias": "acme", "name": "Acme"},
         "switch_mode": "remint",

@@ -85,7 +85,11 @@ def test_oidc_contract_claim_is_ignored_when_the_flag_is_off(okta, monkeypatch):
     claims = _oidc_provider(shared).map_claims(
         _contract_payload(shared.issuer, active_tenant={"alias": "beta"}, tenants=_TWO_TENANTS)
     )
-    assert claims.memberships == []
+    # G1: a token that names no tenant belongs to the default tenant, with
+    # the token's roles, instead of leaving the user with no membership.
+    assert claims.memberships == [
+        Membership(tenant_ref=TenantRef(alias="m8flow"), roles=["offline_access"], roles_complete=True)
+    ]
     assert claims.roles == ["offline_access"]
 
 

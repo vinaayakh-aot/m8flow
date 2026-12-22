@@ -191,6 +191,7 @@ describe('provider-neutral session view', () => {
     email: 'ops@example.com',
     trust_domain: 'platform',
     is_platform_session: true,
+    is_super_admin: null,
     selected_tenant: null,
     token_active_tenant: null,
     switch_mode: 'reauthorize',
@@ -216,6 +217,16 @@ describe('provider-neutral session view', () => {
     expect(needsSessionViewForSuperAdmin()).toBe(false);
     expect(isSuperAdmin()).toBe(true);
     expect(shouldShowTenantSelectionGate('/')).toBe(false);
+  });
+
+  it('prefers the session view super-admin answer over the platform session', () => {
+    setCookie('access_token', encodeJwt({ exp: futureExp, sub: 'auth0|ops' }));
+
+    cacheSessionView({ ...platformView, is_super_admin: false });
+    expect(isSuperAdmin()).toBe(false);
+
+    cacheSessionView({ ...platformView, is_platform_session: false, is_super_admin: true });
+    expect(isSuperAdmin()).toBe(true);
   });
 
   it('ignores a session view cached for a different access token', () => {

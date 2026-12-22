@@ -2,8 +2,10 @@
 
 It gets a ``client_credentials`` token for the Management API, caches it until
 shortly before expiry, pages list endpoints, and retries a rate-limited call
-(``429``) once after ``Retry-After``. Every call goes through
-``requests.request``, so tests can install a fake in one place.
+(``429``) once after ``Retry-After``. Each client keeps one pooled
+``requests.Session``, so calls reuse a kept-alive connection instead of a new
+TCP + TLS handshake each. Every call goes through ``_send``, so tests can
+install a fake in one place.
 """
 from __future__ import annotations
 
@@ -25,10 +27,17 @@ _MAX_RETRY_AFTER_SECONDS = 5
 _PAGE_SIZE = 50
 
 
+def _send(session: requests.Session, method: str, url: str, **kwargs: Any) -> requests.Response:
+    """Every Management API HTTP request (tests replace this function)."""
+    return session.request(method, url, **kwargs)
+
+
 class ManagementApiError(ProviderUnavailable):
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(self, message: str, *, status: int | None = None, detail: str = "") -> None:
         super().__init__(message)
         self.status = status
+        #: Auth0's own error message, without the request line.
+        self.detail = detail
 
 
 class Auth0ManagementClient:
@@ -41,6 +50,9 @@ class Auth0ManagementClient:
         self._token: str | None = None
         self._token_expires_at = 0.0
         self._lock = threading.Lock()
+        # One connection pool per client, shared by its concurrent lookups
+        # (urllib3's pool is thread-safe; the Management API sets no cookies).
+        self._http = requests.Session()
 
     @staticmethod
     def segment(value: str) -> str:
@@ -53,7 +65,8 @@ class Auth0ManagementClient:
         with self._lock:
             if self._token and time.monotonic() < self._token_expires_at:
                 return self._token
-            response = requests.request(
+            response = _send(
+                self._http,
                 "POST",
                 self._token_url,
                 json={
@@ -90,7 +103,8 @@ class Auth0ManagementClient:
     ) -> Any:
         url = f"{self._base_url}/{path.lstrip('/')}"
         for attempt in (1, 2):
-            response = requests.request(
+            response = _send(
+                self._http,
                 method,
                 url,
                 params=params,
@@ -110,9 +124,11 @@ class Auth0ManagementClient:
             with self._lock:
                 self._token = None
         if response.status_code >= 400:
+            detail = _error_text(response)
             raise ManagementApiError(
-                f"Auth0 Management API {method} {path} failed ({response.status_code}): {_error_text(response)}",
+                f"Auth0 Management API {method} {path} failed ({response.status_code}): {detail}",
                 status=response.status_code,
+                detail=detail,
             )
         if response.status_code == 204 or not response.content:
             return None

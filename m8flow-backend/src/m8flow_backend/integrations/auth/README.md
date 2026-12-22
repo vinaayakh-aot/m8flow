@@ -246,21 +246,16 @@ provider class a thin translation layer.
    `OidcAuthProvider` instead. It already owns discovery/JWKS caching, RS256
    verification, and the authorization-code/refresh grants (RFC 6749 / RFC
    7517 / OIDC Core), the same spec every OIDC-compliant IdP implements; you
-   only implement `OidcClient`'s hooks (`discovery_url`, `token_url`,
-   `authorization_endpoint`, `logout_endpoint`, `realm_from_issuer`,
-   `issuer_is_allowed`, `audience_is_allowed`, `client_id`,
-   `client_auth_params` — `internalize_url` has a no-op default, override
-   only if you have a public/internal URL split like Keycloak's Docker
-   networking) plus `OidcAuthProvider.map_claims`. Optional hooks with
-   Keycloak-preserving defaults cover the rest (`scopes(realm)`,
-   `extra_authorize_params`, `logout_params`, `client_id_for`,
-   `client_auth_for`, `supported_algorithms`, `leeway_seconds`,
-   `signing_key`, `untrusted_issuer_message`); `oidc/client.py` fills them
-   per issuer without replacing the URL builders. A provider built on
+   only implement `OidcClient`'s three hooks — `policy(key)` (an
+   `IssuerPolicy`: endpoints, client authentication, algorithms, leeway,
+   scopes, authorize/logout parameters, key-selection rules, an optional
+   internal-URL rewrite), `issuer_key(iss)` and `audience_is_allowed` —
+   plus `OidcAuthProvider.map_claims`. PKCE, nonce and ID-token
+   validation run when `login_hardening` is on (`core/login.py`).
+   `oidc/client.py` builds policies from discovery. A provider built on
    `OidcProvider` overrides `extend_claims(claims, payload, config)`, not
-   `map_claims`. `keycloak/oidc.py` is the
-   worked example: it shrinks to realm-URL templating plus Keycloak's own
-   issuer/audience rules on top of this base.
+   `map_claims`. `keycloak/oidc.py` is the worked example: a policy
+   factory for realm URLs plus Keycloak's own issuer/audience rules.
 2. **Optional capabilities:** if your provider mutates the directory or
    provisions tenants, implement whichever of `SupportsUserAdmin` /
    `SupportsTenantAdmin` / `SupportsGroupAdmin` / `SupportsRoleAdmin` /

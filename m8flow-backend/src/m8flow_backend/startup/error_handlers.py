@@ -21,7 +21,8 @@ from werkzeug.exceptions import HTTPException
 
 from m8flow_backend.observability.log_sanitize import sanitize_log_value
 
-from m8flow_backend.errors import ApiError
+from m8flow_backend.errors import ApiError, map_auth_provider_error
+from m8flow_backend.integrations.auth.base.errors import CapabilityNotSupported, DirectoryRequestRejected
 
 LOGGER = logging.getLogger(__name__)
 
@@ -35,6 +36,17 @@ def register_error_handlers(app: Flask) -> None:
             summary=f"ApiError {error.error_code}: {error.message}",
         )
         return jsonify(error.to_dict()), error.status_code
+
+    @app.errorhandler(CapabilityNotSupported)
+    @app.errorhandler(DirectoryRequestRejected)
+    def _handle_auth_provider_error(error: Exception):
+        mapped = map_auth_provider_error(error)
+        _log_error(
+            status_code=mapped.status_code,
+            error_code=mapped.error_code,
+            summary=f"{type(error).__name__}: {error}",
+        )
+        return jsonify(mapped.to_dict()), mapped.status_code
 
     @app.errorhandler(HTTPException)
     def _handle_http_exception(error: HTTPException):

@@ -42,7 +42,11 @@ class AuthProvider(ABC):
         issuer: IssuerRef,
         nonce: str | None = None,
         prompt: str | None = None,
+        code_challenge: str | None = None,
     ) -> str:
+        """The authorize URL for a sign-in. ``nonce`` and ``code_challenge``
+        (PKCE S256) are sent only when the host passes them; see
+        ``login_hardening``."""
         raise NotImplementedError
 
     @abstractmethod
@@ -52,8 +56,35 @@ class AuthProvider(ABC):
         code: str,
         redirect_uri: str,
         issuer: IssuerRef,
+        code_verifier: str | None = None,
+        nonce: str | None = None,
+        callback_issuer: str | None = None,
     ) -> TokenSet:
+        """Exchange an authorization code. With ``nonce``, the ID token must
+        be present and valid for it; with ``callback_issuer`` (RFC 9207
+        ``iss``), it must name ``issuer``. The host passes these only when
+        ``login_hardening`` is on."""
         raise NotImplementedError
+
+    @property
+    def login_hardening(self) -> bool:
+        """Whether the host signs users in with PKCE, a nonce, ID-token
+        validation, a signed login transaction and the RFC 9207 ``iss``
+        check. Concrete default: ``False`` (the original flow)."""
+        return False
+
+    def revoke_refresh_token(self, *, refresh_token: str, issuer: IssuerRef) -> bool:
+        """RFC 7009 revocation at logout. ``False`` when unsupported or
+        failed; never raises. Concrete default: unsupported."""
+        del refresh_token, issuer
+        return False
+
+    def may_provision_tenant(self, claims: VerifiedClaims, tenant_ref: TenantRef) -> bool:
+        """Whether m8flow may create the local tenant row for ``tenant_ref``,
+        named by the verified ``claims``, on first use. Concrete default:
+        ``False`` (tenants are created through administration only)."""
+        del claims, tenant_ref
+        return False
 
     @abstractmethod
     def refresh(self, *, refresh_token: str, issuer: IssuerRef) -> TokenSet:
@@ -170,6 +201,8 @@ class AuthProvider(ABC):
         state: str,
         issuer: IssuerRef,
         tenant_ref: TenantRef,
+        nonce: str | None = None,
+        code_challenge: str | None = None,
     ) -> str:
         """An authorize URL whose token is issued for ``tenant_ref``; used by
         ``SwitchMode.REAUTHORIZE`` providers (Auth0 Organizations). Concrete

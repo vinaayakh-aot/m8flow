@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from m8flow_backend.integrations.auth.base.models import IssuerRef, Membership, TenantRef, TrustDomain, VerifiedClaims
-from m8flow_backend.integrations.auth.base.oidc import OidcClient
+from m8flow_backend.integrations.auth.base.oidc import IssuerPolicy, OidcClient
 from m8flow_backend.integrations.auth.core import AuthService
 from m8flow_backend.integrations.auth.core.contract import CONTRACT_CLAIMS_ENV, DEFAULT_CONTRACT_CLAIM_KEY
 from m8flow_backend.integrations.auth.keycloak.jwks import reset_jwks_cache
@@ -325,38 +325,23 @@ def test_keycloak_reports_every_capability(make_provider):
 
 
 class _HookedClient(OidcClient):
-    def discovery_url(self, realm):
-        return "https://idp/.well-known/openid-configuration"
+    def policy(self, key):
+        return IssuerPolicy(
+            key=key,
+            client_id="client",
+            authorization_endpoint="https://idp/authorize",
+            token_endpoint="https://idp/oauth/token",
+            end_session_endpoint="https://idp/logout",
+            discovery_url="https://idp/.well-known/openid-configuration",
+            scopes=("openid", "email", "profile", "offline_access"),
+            authorize_params={"audience": "https://api.example", "organization": "org_123", "state": "must-not-override"},
+        )
 
-    def token_url(self, realm):
-        return "https://idp/oauth/token"
-
-    def authorization_endpoint(self, realm):
-        return "https://idp/authorize"
-
-    def logout_endpoint(self, realm):
-        return "https://idp/logout"
-
-    def realm_from_issuer(self, issuer):
+    def issuer_key(self, issuer):
         return "default"
-
-    def issuer_is_allowed(self, issuer, *, realm):
-        return True
 
     def audience_is_allowed(self, payload):
         return True
-
-    def client_id(self):
-        return "client"
-
-    def client_auth_params(self):
-        return {}
-
-    def scopes(self, realm):
-        return ("openid", "email", "profile", "offline_access")
-
-    def extra_authorize_params(self, realm):
-        return {"audience": "https://api.example", "organization": "org_123", "state": "must-not-override"}
 
 
 def test_oidc_hooks_extend_the_authorization_request_without_overriding_core_params():

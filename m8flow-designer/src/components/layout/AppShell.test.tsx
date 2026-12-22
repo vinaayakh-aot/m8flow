@@ -37,6 +37,7 @@ vi.mock('@/lib/auth', () => ({
   getCurrentUser: () => mockGetCurrentUser(),
   isSuperAdmin: () => mockIsSuperAdmin(),
   needsSessionViewForSuperAdmin: () => false,
+  getCachedSessionView: () => null,
   logout: () => mockLogout(),
   getActiveTenantDisplayLabel: (extra?: unknown) => mockGetActiveTenantDisplayLabel(extra),
   getSelectedTenantId: () => mockGetSelectedTenantId(),

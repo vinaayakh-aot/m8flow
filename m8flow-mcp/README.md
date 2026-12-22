@@ -98,6 +98,13 @@ cp sample.env .env         # Windows: copy sample.env .env
 | MCP_OIDC_ISSUER_URL | | Public issuer URL (defaults to base URL) |
 | MCP_OIDC_REDIRECT_PATH | /oauth/callback | OAuth callback path |
 | MCP_OIDC_REQUIRE_CONSENT | false | Require the OAuth consent screen |
+| ACCEPT_REALM_TOKENS | false | Verify inbound Keycloak realm tokens (see `sample.env`) |
+| ACCEPTED_TOKEN_REALMS | | Realms whose tokens are accepted (default `KEYCLOAK_REALM`) |
+| ACCEPTED_TOKEN_ISSUERS | | Full issuer URLs of other OIDC providers whose tokens are accepted |
+| ACCEPTED_TOKEN_AUDIENCES | | When set, an `ACCEPTED_TOKEN_ISSUERS` token's `aud` must contain one |
+| PLATFORM_TOKEN_ISSUERS | | Issuers trusted to grant `super-admin` through `permissions` / `platform_roles` |
+| M8FLOW_CONTRACT_CLAIM_KEY | https://m8flow.io/claims | m8flow claim contract key (match the backend's `M8FLOW_AUTH_CONTRACT_CLAIM_KEY`) |
+| M8FLOW_USER_CLAIM_KEY | https://m8flow.io/user | Claim holding `username` when `preferred_username` is absent |
 | LOG_LEVEL | INFO | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL` |
 | LOG_FORMAT | json | `json` or `text` |
 
@@ -134,6 +141,36 @@ KEYCLOAK_PASSWORD=<PASSWORD>
 
 The server automatically obtains and refreshes access tokens. Requires **Direct Access
 Grants** to be enabled on the Keycloak client.
+
+### Using Auth0 / another OIDC provider
+
+When the m8flow backend signs users in through Auth0 or another OIDC provider
+(`M8FLOW_AUTH_PROVIDER=auth0` or `oidc`), the backend "MCP Tools" page forwards that
+provider's access token. Accept it by naming the issuer:
+
+```env
+ACCEPTED_TOKEN_ISSUERS=https://<tenant>.auth0.com/
+ACCEPTED_TOKEN_AUDIENCES=https://api.m8flow.local
+# Browser login (remote mode) through the same provider:
+OIDC_CONFIG_URL=https://<tenant>.auth0.com/.well-known/openid-configuration
+# Tenant selection: the backend's issuer key for oidc/auth0 (M8FLOW_OIDC_ISSUER_KEY).
+SHARED_REALM_IDENTIFIER=default
+# Platform administrators (the backend's M8FLOW_OIDC_PLATFORM_ISSUER), if any:
+PLATFORM_TOKEN_ISSUERS=https://<platform-tenant>.auth0.com/
+```
+
+- The JWKS comes from `<issuer>/.well-known/openid-configuration`. The token's `iss` must
+  equal the configured issuer exactly. Auth0 issuers end with `/`.
+- Tenants come from the m8flow claim contract (`M8FLOW_CONTRACT_CLAIM_KEY`), then from
+  Auth0's `org_id` / `org_name`. Keycloak's `organization` claim still takes precedence.
+- Roles come from `permissions` entries named `m8flow:<role>` and from the contract's
+  tenant roles. `super-admin` is honoured only from issuers listed in
+  `PLATFORM_TOKEN_ISSUERS`.
+- The Keycloak `organization:*` scope is only requested when `OIDC_CONFIG_URL` is a
+  Keycloak realm.
+
+Keycloak settings keep working alongside these. Leave the new variables empty for a
+Keycloak-only deployment.
 
 ---
 

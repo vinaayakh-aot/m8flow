@@ -79,6 +79,24 @@ class Settings(BaseSettings):
     # Comma/space separated realm names whose tokens are accepted. Empty = keycloak_realm
     # only. Add "master" when super-admins sign in through the master realm.
     accepted_token_realms: str = ""
+    # Full issuer URLs (comma/space separated) of any other OIDC provider whose access
+    # tokens are accepted, e.g. an Auth0 tenant "https://<tenant>.auth0.com/". Each one's
+    # JWKS is found through <issuer>/.well-known/openid-configuration and `iss` must match
+    # exactly (Auth0 issuers end with "/"). Independent of ACCEPT_REALM_TOKENS: setting it
+    # is the opt-in.
+    accepted_token_issuers: str = ""
+    # Audiences (comma/space separated) for ACCEPTED_TOKEN_ISSUERS tokens; when set, `aud`
+    # must contain one of them. Not applied to Keycloak realm tokens.
+    accepted_token_audiences: str = ""
+    # Issuers trusted to grant platform roles (super-admin) through the provider-neutral
+    # role claims (`permissions` "m8flow:<role>", contract `platform_roles`). The Keycloak
+    # master realm issuer is always trusted.
+    platform_token_issuers: str = ""
+
+    # m8flow claim contract, carried by non-Keycloak providers. Keep CONTRACT_CLAIM_KEY
+    # equal to the backend's M8FLOW_AUTH_CONTRACT_CLAIM_KEY.
+    m8flow_contract_claim_key: str = "https://m8flow.io/claims"
+    m8flow_user_claim_key: str = "https://m8flow.io/user"
 
     # Multi-tenancy
     default_tenant_id: str | None = None
@@ -87,6 +105,7 @@ class Settings(BaseSettings):
     shared_realm_identifier: str | None = None
     # Keycloak "organization" client scope requested at sign-in so the token enumerates the user's
     # organization memberships (mirrors the web app's shared-realm sign-in). Set empty to disable.
+    # Only requested when the sign-in provider is a Keycloak realm (see organization_scope_applies).
     organization_scope: str = "organization:*"
 
     # Logging
@@ -118,9 +137,23 @@ class Settings(BaseSettings):
         """
         scopes = list(self.required_scopes_list)
         org_scope = (self.organization_scope or "").strip()
-        if org_scope and org_scope not in scopes:
+        if org_scope and self.organization_scope_applies and org_scope not in scopes:
             scopes.append(org_scope)
         return scopes
+
+    @property
+    def oidc_discovery_url(self) -> str:
+        """OIDC discovery document used for browser login (defaults to the Keycloak realm's)."""
+        return self.oidc_config_url or self.keycloak_well_known_url
+
+    @property
+    def organization_scope_applies(self) -> bool:
+        """True when the sign-in provider is a Keycloak realm, which defines ``organization``.
+
+        Other providers reject or ignore an unknown scope, so it is only requested from a
+        Keycloak realm (a discovery URL containing ``/realms/``, which the default is).
+        """
+        return "/realms/" in self.oidc_discovery_url
 
     @property
     def effective_shared_realm_identifier(self) -> str:
@@ -176,6 +209,26 @@ class Settings(BaseSettings):
             return explicit
         return [self.keycloak_realm] if self.keycloak_realm else []
 
+    @property
+    def accepted_token_issuers_list(self) -> list[str]:
+        """Full issuer URLs of other OIDC providers whose tokens are accepted, verbatim."""
+        return _split(self.accepted_token_issuers)
+
+    @property
+    def accepted_token_audiences_list(self) -> list[str]:
+        """Audiences an ACCEPTED_TOKEN_ISSUERS token must carry one of; empty = not checked."""
+        return _split(self.accepted_token_audiences)
+
+    def is_platform_issuer(self, issuer: str | None) -> bool:
+        """Whether ``issuer`` may grant platform roles through provider-neutral role claims.
+
+        The Keycloak master realm always may (super-admins sign in there); any other
+        issuer only when listed in PLATFORM_TOKEN_ISSUERS. Exact string match.
+        """
+        if not issuer:
+            return False
+        return issuer == self.realm_issuer("master") or issuer in _split(self.platform_token_issuers)
+
     def realm_issuer(self, realm: str) -> str:
         """The ``iss`` claim Keycloak stamps on tokens from ``realm``."""
         return f"{self.keycloak_url.rstrip('/')}/realms/{realm}"
@@ -193,6 +246,10 @@ class Settings(BaseSettings):
     def keycloak_well_known_url(self) -> str:
         """Get Keycloak OIDC discovery endpoint."""
         return f"{self.keycloak_url}/realms/{self.keycloak_realm}/.well-known/openid-configuration"
+
+
+def _split(raw: str | None) -> list[str]:
+    return [x for x in (raw or "").replace(",", " ").split() if x]
 
 
 # Global settings instance

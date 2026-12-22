@@ -1,6 +1,8 @@
 # 0002: One OIDC engine and a generic OIDC provider
 
-- Status: Accepted
+- Status: Accepted. The hook list below is superseded by
+  [0004](0004-issuer-policy-and-sign-in-transaction.md): the engine now takes
+  one `IssuerPolicy` per issuer.
 
 ## Context
 

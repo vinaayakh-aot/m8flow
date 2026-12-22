@@ -21,7 +21,7 @@ from typing import Any
 
 import httpx
 
-from src.auth.jwt_utils import decode_jwt_claims
+from src.auth.jwt_utils import contract_claim, decode_jwt_claims
 from src.config import settings
 from src.utils.logging import get_logger
 
@@ -54,6 +54,8 @@ def _membership(alias: str, details: Mapping[str, Any]) -> dict[str, str | None]
 def organization_memberships(token: str | Mapping[str, Any] | None) -> list[dict[str, str | None]]:
     """Return ``[{alias, id, name}]`` from a token's ``organization`` claim.
 
+    When the token has no ``organization`` claim (a non-Keycloak provider), memberships
+    come from the m8flow claim contract's tenants, then Auth0's ``org_id`` / ``org_name``.
     Mirrors the backend ``organization_memberships_from_payload`` normalization so the
     MCP lists exactly the tenants the web app would list. Accepts a raw/bearer token
     string or an already-decoded claims mapping.
@@ -96,6 +98,11 @@ def organization_memberships(token: str | Mapping[str, Any] | None) -> list[dict
             elif isinstance(item, Mapping):
                 add(item.get("alias"), item)
 
+    if organization_claim is None:
+        # Not a Keycloak organization token: other providers carry the tenants in the
+        # m8flow claim contract, or (Auth0) only the organization signed in to.
+        memberships = _contract_memberships(claims) or _auth0_org_memberships(claims)
+
     # One entry per alias, keeping any id/name a duplicate carries.
     by_alias: dict[str, dict[str, str | None]] = {}
     for membership in memberships:
@@ -103,6 +110,42 @@ def organization_memberships(token: str | Mapping[str, Any] | None) -> list[dict
         for field in ("id", "name"):
             existing[field] = existing[field] or membership[field]
     return list(by_alias.values())
+
+
+def _tenant_membership(tenant: Any) -> dict[str, str | None] | None:
+    if not isinstance(tenant, Mapping):
+        return None
+    alias = _clean_str(tenant.get("alias"))
+    return _membership(alias, tenant) if alias else None
+
+
+def _contract_memberships(claims: Mapping[str, Any]) -> list[dict[str, str | None]]:
+    """``[{alias, id, name}]`` from the m8flow contract's ``tenants`` and ``active_tenant``."""
+    contract = contract_claim(claims)
+    if not contract:
+        return []
+    memberships: list[dict[str, str | None]] = []
+    tenants = contract.get("tenants")
+    if isinstance(tenants, list):
+        for entry in tenants:
+            if isinstance(entry, Mapping):
+                membership = _tenant_membership(entry.get("tenant"))
+                if membership:
+                    memberships.append(membership)
+    active = _tenant_membership(contract.get("active_tenant"))
+    if active:
+        memberships.append(active)
+    return memberships
+
+
+def _auth0_org_memberships(claims: Mapping[str, Any]) -> list[dict[str, str | None]]:
+    """The one organization an Auth0 token was issued for (``org_id`` / ``org_name``)."""
+    org_id = _clean_str(claims.get("org_id"))
+    org_name = _clean_str(claims.get("org_name"))
+    alias = org_name or org_id
+    if not alias:
+        return []
+    return [{"alias": alias, "id": org_id, "name": org_name}]
 
 
 def subject_from_token(token: str | None) -> str | None:

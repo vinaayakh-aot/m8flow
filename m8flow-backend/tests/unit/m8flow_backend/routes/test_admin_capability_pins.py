@@ -1,9 +1,9 @@
 """Characterization pins (seam 5): what tenant-admin routes answer when the
 active auth provider has no directory-admin capability.
 
-Today nothing maps ``CapabilityNotSupported`` to an HTTP status, so it falls
-through to the routes' handle_api_errors wrapper as ``500 internal_server_error``. The OIDC roadmap
-(G16) changes this to 501; update these pins in that change.
+``CapabilityNotSupported`` maps to ``501 identity_provider_capability_not_supported``
+(OIDC roadmap G16), in the routes' handle_api_errors wrapper and the app-wide
+error handlers alike: the identity provider can't do it, the server isn't broken.
 
 The one place that does catch it today is the tenant switch re-mint, which
 degrades to a cookie-only switch; that is already pinned
@@ -66,7 +66,7 @@ def auth_only_provider(monkeypatch):
         ("POST", "/v1.0/m8flow/tenants/t1/groups", {"name": "Designers"}),
     ],
 )
-def test_admin_route_without_directory_admin_capability_answers_500_internal_server_error(
+def test_admin_route_without_directory_admin_capability_answers_501_not_supported(
     client, tenant_admin_token, auth_only_provider, method, path, body
 ):
     kwargs = {"headers": {"Authorization": f"Bearer {tenant_admin_token}"}}
@@ -75,5 +75,7 @@ def test_admin_route_without_directory_admin_capability_answers_500_internal_ser
 
     response = getattr(client, method.lower())(path, **kwargs)
 
-    assert response.status_code == 500
-    assert response.get_json() == {"error_code": "internal_server_error", "message": "An unexpected error occurred."}
+    assert response.status_code == 501
+    body = response.get_json()
+    assert body["error_code"] == "identity_provider_capability_not_supported"
+    assert body["message"] == "The configured identity provider does not support this operation."

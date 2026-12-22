@@ -10,7 +10,7 @@ import sys
 from fastmcp import FastMCP
 from starlette.responses import JSONResponse
 
-from src.auth.jwt_utils import TENANT_ID_CLAIM, decode_jwt_claims
+from src.auth.jwt_utils import TENANT_ID_CLAIM, decode_jwt_claims, username_from_claims
 from src.client.http_client import shutdown_http_client
 from src.config import settings
 from src.mcp_tools import register_tools
@@ -42,7 +42,7 @@ def _build_oidc_proxy() -> object | None:
         logger.warning("OIDCProxy unavailable (%s); falling back to token-based auth", exc)
         return None
 
-    config_url = settings.oidc_config_url or settings.keycloak_well_known_url
+    config_url = settings.oidc_discovery_url
     logger.info(
         "Browser login enabled (OIDCProxy): base=%s issuer=%s config=%s",
         settings.oidc_base_url,
@@ -158,6 +158,70 @@ def _build_realm_token_verifiers() -> list[object]:
     return list(by_issuer.values())
 
 
+def _discover_jwks_uri(issuer: str) -> str:
+    """Read ``jwks_uri`` from ``<issuer>/.well-known/openid-configuration``."""
+    import httpx
+
+    discovery_url = f"{issuer.rstrip('/')}/.well-known/openid-configuration"
+    response = httpx.get(discovery_url, timeout=10.0)
+    response.raise_for_status()
+    document = response.json()
+    jwks_uri = document.get("jwks_uri") if isinstance(document, dict) else None
+    if not isinstance(jwks_uri, str) or not jwks_uri:
+        raise ValueError(f"{discovery_url} has no jwks_uri")
+    advertised = document.get("issuer")
+    if advertised and advertised != issuer:
+        logger.warning(
+            "Discovery at %s advertises issuer %r, but tokens are only accepted with iss == %r",
+            discovery_url,
+            advertised,
+            issuer,
+        )
+    return jwks_uri
+
+
+def _build_issuer_token_verifiers() -> list[object]:
+    """Verifiers for access tokens from other OIDC providers (``ACCEPTED_TOKEN_ISSUERS``).
+
+    The counterpart of ``_build_realm_token_verifiers`` for any IdP the m8flow backend
+    signs users in through (Auth0, a generic OIDC provider): the backend MCP bridge
+    forwards that user's own token. Each issuer's JWKS comes from its discovery document;
+    ``iss`` must equal the configured issuer exactly. When ``ACCEPTED_TOKEN_AUDIENCES`` is
+    set, ``aud`` must contain one of them.
+
+    Returns an empty list when no issuer is configured.
+    """
+    issuers = settings.accepted_token_issuers_list
+    if not issuers:
+        return []
+    try:
+        from fastmcp.server.auth.providers.jwt import JWTVerifier
+    except Exception as exc:  # pragma: no cover - depends on fastmcp version
+        _refuse_to_run_unauthenticated(
+            f"ACCEPTED_TOKEN_ISSUERS is set to {issuers!r} but this fastmcp provides no "
+            f"JWTVerifier ({exc}), so no inbound token can be verified"
+        )
+        return []
+
+    audiences = settings.accepted_token_audiences_list or None
+    verifiers: list[object] = []
+    for issuer in dict.fromkeys(issuers):
+        try:
+            jwks_uri = _discover_jwks_uri(issuer)
+            verifiers.append(JWTVerifier(jwks_uri=jwks_uri, issuer=issuer, audience=audiences))
+        except Exception as exc:
+            logger.error("Could not build a JWT verifier for issuer %r (%s)", issuer, exc)
+            continue
+        logger.info("Accepting JWTs from issuer %s (audience=%s)", issuer, audiences)
+
+    if not verifiers:
+        _refuse_to_run_unauthenticated(
+            f"ACCEPTED_TOKEN_ISSUERS is set to {issuers!r} but a verifier could not be built "
+            "for any of them (see the errors above)"
+        )
+    return verifiers
+
+
 def _compose_auth(proxy: object | None, verifiers: list[object]) -> object | None:
     """Combine browser login and realm-token verification into one auth provider.
 
@@ -214,10 +278,10 @@ def _compose_auth(proxy: object | None, verifiers: list[object]) -> object | Non
     )
 
 
-# Create FastMCP server. Browser login (when configured) and realm access tokens are
-# composed so interactive clients and the backend bridge can both authenticate.
+# Create FastMCP server. Browser login (when configured), realm access tokens and tokens
+# from other accepted OIDC issuers are composed so interactive clients and the backend bridge can both authenticate.
 _oidc_proxy = _build_oidc_proxy()
-_auth = _compose_auth(_oidc_proxy, _build_realm_token_verifiers())
+_auth = _compose_auth(_oidc_proxy, _build_realm_token_verifiers() + _build_issuer_token_verifiers())
 mcp = FastMCP("m8flow", auth=_auth) if _auth is not None else FastMCP("m8flow")
 
 # Add middleware (order matters: observability wraps everything)
@@ -256,7 +320,7 @@ def _configure_static_token() -> None:
         set_tenant_id(tenant_id)
         logger.info(
             "Authentication configured: user=%s, tenant=%s...",
-            claims.get("preferred_username"),
+            username_from_claims(claims),
             str(tenant_id)[:20],
         )
     else:

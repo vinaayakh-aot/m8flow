@@ -3,6 +3,7 @@ from m8flow_backend.integrations.auth.base.capabilities import SupportsDirectory
 from m8flow_backend.integrations.auth.base.errors import (
     AuthProviderError,
     CapabilityNotSupported,
+    DirectoryRequestRejected,
     ProviderUnavailable,
     TenantNotFound,
     TokenInvalid,
@@ -27,6 +28,7 @@ __all__ = [
     "AuthProvider",
     "AuthProviderError",
     "CapabilityNotSupported",
+    "DirectoryRequestRejected",
     "Group",
     "Membership",
     "ProviderUnavailable",

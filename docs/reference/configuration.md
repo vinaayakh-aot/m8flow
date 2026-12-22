@@ -36,7 +36,6 @@ every value in the following table:
 | `M8FLOW_BACKEND_URL_FOR_FRONTEND` | `http://localhost:6853` | Designer URL that the backend redirects to after sign-in and sign-out |
 | `M8FLOW_BACKEND_CORS_ALLOW_ORIGINS` | Local designer origins | Extra browser origins allowed to call the API with credentials, comma-separated |
 | `M8FLOW_BACKEND_PERMISSIONS_FILE_ABSOLUTE_PATH` | `m8flow.yml` in the backend config | The permission policy file |
-| `MULTI_TENANT_ON` | `true` | Turns the tenant selection routes on or off |
 
 ## Storage
 
@@ -52,13 +51,12 @@ every value in the following table:
 |---|---|---|
 | `KEYCLOAK_HOSTNAME` | `http://localhost:6842` | Keycloak URL as browsers reach it. Keycloak also uses it as the token issuer, so it must match how users reach Keycloak. |
 | `KEYCLOAK_URL`, `M8FLOW_KEYCLOAK_URL` | `http://localhost:6842` | Keycloak URL as the backend reaches it. Compose sets `http://keycloak-proxy:6842` for containers. |
-| `M8FLOW_BACKEND_OPEN_ID_SERVER_URL` | `http://localhost:6842/realms/m8flow` | OpenID Connect issuer of the shared realm |
-| `M8FLOW_BACKEND_OPEN_ID_CLIENT_ID` | `m8flow-backend` | The backend's Keycloak client |
 | `M8FLOW_KEYCLOAK_SHARED_REALM` | `m8flow` | Realm where tenant users sign in |
 | `M8FLOW_KEYCLOAK_MASTER_REALM` | `master` | Realm where platform administrators sign in |
 | `M8FLOW_KEYCLOAK_DEFAULT_ORGANIZATION_ALIAS` | The shared realm name | Organization that the Keycloak bootstrap creates in the shared realm |
 | `M8FLOW_APP_PUBLIC_BASE_URL` | Unset | Public app URL, when the app and Keycloak use different hosts |
 | `M8FLOW_AUTH_PROVIDER` | `keycloak` | Which auth provider the backend loads: `keycloak`, `oidc` (see [Configure an OpenID Connect identity provider](../how-to/configure-an-oidc-identity-provider.md)), or `auth0` (see [Sign in with Auth0](../how-to/use-auth0.md)). See [the auth provider guide](../auth-provider/README.md). |
+| `M8FLOW_AUTH_ADDITIONAL_LOGOUT_REDIRECT_URIS` | Unset | Extra app origins, comma-separated, that sign-in and sign-out may redirect to. `M8FLOW_KEYCLOAK_ADDITIONAL_LOGOUT_REDIRECT_URIS` is also read; the Keycloak bootstrap registers that one on the Keycloak client too. |
 
 ## Invitations and email
 

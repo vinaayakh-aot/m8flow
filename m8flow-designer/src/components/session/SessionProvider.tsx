@@ -3,14 +3,15 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { checkPermissions, fetchCapabilities, fetchOrganizationMemberships, fetchTenants, type TenantSummary } from '@/lib/api';
 import {
   getActiveTenantDisplayLabel,
+  getCachedSessionView,
   getSelectedTenantId,
   isSuperAdmin,
-  needsSessionViewForSuperAdmin,
   type OrganizationMembership,
 } from '@/lib/auth';
 import { fetchSessionView } from '@/lib/authSession';
 import { persistTenantId, readPersistedTenantId } from '@/lib/selectedTenant';
 import { SessionContext, type SessionContextValue } from './SessionContext';
+import { applyIdentityProviderCapabilities, type IdentityProviderCapabilities } from './identityProviderCapabilities';
 import { buildPermissionCheckRequest, hasPermission } from './permissionCheckTargets';
 
 const NO_OPERATION_PERMISSIONS = {
@@ -77,19 +78,24 @@ const NO_OPERATION_PERMISSIONS = {
  */
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [superAdmin, setSuperAdmin] = useState(() => isSuperAdmin());
+  const [idpCapabilities, setIdpCapabilities] = useState<IdentityProviderCapabilities>(
+    () => getCachedSessionView()?.capabilities ?? null,
+  );
 
-  // Non-Keycloak tokens carry no role claims the designer can read, so the
-  // platform-session answer comes from the backend's session view. Keycloak
-  // tokens never take this path (their JWT heuristic is unchanged).
+  // The backend's session view answers what a non-Keycloak token can't
+  // (super-admin: Keycloak tokens keep their JWT heuristic inside
+  // isSuperAdmin) and which admin capabilities the identity provider has.
   useEffect(() => {
-    if (!needsSessionViewForSuperAdmin()) {
-      return;
-    }
     let cancelled = false;
-    void fetchSessionView().then(() => {
+    void fetchSessionView().then((view) => {
       if (!cancelled) {
         setSuperAdmin(isSuperAdmin());
+        if (view) {
+          setIdpCapabilities(view.capabilities);
+        }
       }
+    }).catch(() => {
+      // Best-effort: without the view, RBAC results stand unchanged.
     });
     return () => {
       cancelled = true;
@@ -341,7 +347,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         needsTenantForWrite: superAdmin && !scopedTenantId,
         setSelectedTenant,
       },
-      capabilities: {
+      capabilities: applyIdentityProviderCapabilities({
         status: capabilityStatus,
         canStartProcesses,
         canReviewTasks,
@@ -370,7 +376,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         canReadNatsApiKeys,
         canManageNatsApiKeys,
         ...operationPermissions,
-      },
+      }, idpCapabilities),
       registry: {
         tenants,
         refreshTenants,
@@ -411,6 +417,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       canReadNatsApiKeys,
       canManageNatsApiKeys,
       operationPermissions,
+      idpCapabilities,
       tenants,
       refreshTenants,
       organizationMemberships,

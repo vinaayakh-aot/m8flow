@@ -12,6 +12,7 @@ vi.mock('@/lib/auth', () => ({
   getCurrentUser: () => ({ username: 'editor', email: null }),
   isSuperAdmin: () => false,
   needsSessionViewForSuperAdmin: () => false,
+  getCachedSessionView: () => null,
   logout: () => undefined,
 }));
 

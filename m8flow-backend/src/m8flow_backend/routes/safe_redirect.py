@@ -49,6 +49,9 @@ def allowed_redirect_origins() -> frozenset[str]:
         "M8FLOW_BACKEND_URL_FRONTEND",
         "M8FLOW_FRONTEND_BASE_URL",
         "M8FLOW_APP_PUBLIC_BASE_URL",
+        # Provider-neutral name first; the Keycloak name is kept for existing
+        # deployments (the Keycloak bootstrap also registers it on the client).
+        "M8FLOW_AUTH_ADDITIONAL_LOGOUT_REDIRECT_URIS",
         "M8FLOW_KEYCLOAK_ADDITIONAL_LOGOUT_REDIRECT_URIS",
     ):
         raw = os.environ.get(key) or ""

@@ -22,7 +22,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable
 from m8flow_backend.integrations.auth.base.models import TenantRef, TrustDomain
@@ -31,8 +31,11 @@ from m8flow_backend.integrations.auth.oidc.claims import ClaimMapping
 #: JWS algorithms an issuer may use. Never ``none`` or HS* (a shared-secret
 #: algorithm would let anyone holding the client secret mint tokens).
 SAFE_ALGORITHMS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA")
-CLIENT_AUTH_METHODS = ("client_secret_basic", "client_secret_post", "private_key_jwt")
-TOKEN_VALIDATION_STRATEGIES = ("jwt", "introspection")
+CLIENT_AUTH_METHODS = ("client_secret_basic", "client_secret_post", "private_key_jwt", "none")
+#: ``jwt``: local signature checks. ``introspection``: RFC 7662. ``userinfo``:
+#: opaque tokens checked by calling userinfo, bound to m8flow's client
+#: through ``tokeninfo_endpoint`` (Google).
+TOKEN_VALIDATION_STRATEGIES = ("jwt", "introspection", "userinfo")
 TENANT_PLACEHOLDER = "{tenantid}"
 DEFAULT_ISSUER_KEY = "default"
 #: The designer's platform-admin login sends ``authentication_identifier=master``.
@@ -72,6 +75,28 @@ class IssuerConfig:
     algorithms: tuple[str, ...] | None = None
     leeway_seconds: int = 60
     introspection_cache_seconds: int = 30
+    #: Back-channel origin for discovery-advertised URLs (token, JWKS,
+    #: introspection, userinfo), e.g. ``http://authentik:9000`` when the
+    #: issuer's public origin is not reachable from the backend container.
+    internal_base_url: str | None = None
+    #: Accept a JWT access token with no ``aud`` whose ``client_id`` claim
+    #: names this client (Amazon Cognito access tokens).
+    accept_client_id_claim: bool = False
+    #: Add ``offline_access`` when discovery lists it, to get a refresh token.
+    request_offline_access: bool = True
+    #: Fill a missing username or email from the userinfo endpoint (cached).
+    userinfo_enrichment: bool = False
+    #: For ``token_validation=userinfo``: a token-info URL returning the
+    #: token's ``aud``/``azp``, called with ``?access_token=``.
+    tokeninfo_endpoint: str | None = None
+    #: Create the m8flow tenant row for a tenant named in a verified token
+    #: the first time a user selects it.
+    provision_tenants: bool = False
+    jwks_refetch_cooldown_seconds: int = 30
+    #: RP-initiated logout URL used when discovery advertises no
+    #: ``end_session_endpoint`` (Auth0 only advertises it behind a tenant
+    #: setting). Without either, logout is local only.
+    end_session_endpoint: str | None = None
 
     @property
     def accepted_audiences(self) -> tuple[str, ...]:
@@ -93,6 +118,11 @@ class IssuerConfig:
             return False
         tenant = iss[len(prefix) : len(iss) - len(suffix)]
         return "/" not in tenant and tenant in self.allowed_tenants
+
+    def public_origin(self) -> str:
+        """``scheme://host[:port]`` of the issuer (template placeholder kept out)."""
+        parsed = urlsplit(self.issuer.replace(TENANT_PLACEHOLDER, "tenant"))
+        return f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else ""
 
     def discovery_document_url(self) -> str:
         if self.discovery_url:
@@ -146,6 +176,10 @@ class OidcSettings:
         )
 
 
+def _bool(value: str) -> bool:
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
 def _csv(value: str) -> tuple[str, ...]:
     return tuple(part.strip() for part in value.replace(" ", ",").split(",") if part.strip())
 
@@ -173,6 +207,9 @@ def _issuer_from_mapping(raw: Mapping[str, Any]) -> IssuerConfig:
             values[name] = tuple(values[name])
     if isinstance(values.get("authorize_params"), str):
         values["authorize_params"] = dict(parse_qsl(values["authorize_params"]))
+    for name in ("accept_client_id_claim", "request_offline_access", "userinfo_enrichment", "provision_tenants"):
+        if isinstance(values.get(name), str):
+            values[name] = _bool(values[name])
     if "trust_domain" in values:
         values["trust_domain"] = TrustDomain(values["trust_domain"])
     for required in ("key", "issuer", "client_id"):
@@ -197,6 +234,12 @@ def _single_issuer_from_env(get) -> tuple[IssuerConfig, ...]:
         "algorithms": _csv(get("M8FLOW_OIDC_ALGORITHMS")) or None,
         "leeway_seconds": int(get("M8FLOW_OIDC_LEEWAY_SECONDS", "60")),
         "introspection_cache_seconds": int(get("M8FLOW_OIDC_INTROSPECTION_CACHE_SECONDS", "30")),
+        "accept_client_id_claim": _bool(get("M8FLOW_OIDC_ACCEPT_CLIENT_ID_CLAIM", "false")),
+        "request_offline_access": _bool(get("M8FLOW_OIDC_REQUEST_OFFLINE_ACCESS", "true")),
+        "userinfo_enrichment": _bool(get("M8FLOW_OIDC_USERINFO_ENRICHMENT", "false")),
+        "tokeninfo_endpoint": get("M8FLOW_OIDC_TOKENINFO_ENDPOINT") or None,
+        "provision_tenants": _bool(get("M8FLOW_OIDC_PROVISION_TENANTS", "false")),
+        "jwks_refetch_cooldown_seconds": int(get("M8FLOW_OIDC_JWKS_REFETCH_COOLDOWN_SECONDS", "30")),
     }
     scopes = _csv(get("M8FLOW_OIDC_SCOPES"))
     if scopes:
@@ -205,9 +248,11 @@ def _single_issuer_from_env(get) -> tuple[IssuerConfig, ...]:
         key=get("M8FLOW_OIDC_ISSUER_KEY", DEFAULT_ISSUER_KEY),
         issuer=issuer,
         discovery_url=get("M8FLOW_OIDC_DISCOVERY_URL") or None,
+        internal_base_url=get("M8FLOW_OIDC_INTERNAL_BASE_URL") or None,
         allowed_tenants=_csv(get("M8FLOW_OIDC_ALLOWED_TENANTS")),
         authorize_params=dict(parse_qsl(get("M8FLOW_OIDC_AUTHORIZE_PARAMS"))),
         trust_domain=TrustDomain(get("M8FLOW_OIDC_TRUST_DOMAIN", TrustDomain.SHARED.value)),
+        end_session_endpoint=get("M8FLOW_OIDC_END_SESSION_ENDPOINT") or None,
         **common,
     )
     configs = [_validated(primary)]
@@ -224,6 +269,7 @@ def _single_issuer_from_env(get) -> tuple[IssuerConfig, ...]:
                     discovery_url=get("M8FLOW_OIDC_PLATFORM_DISCOVERY_URL") or None,
                     authorize_params=dict(parse_qsl(get("M8FLOW_OIDC_PLATFORM_AUTHORIZE_PARAMS"))),
                     trust_domain=TrustDomain.PLATFORM,
+                    end_session_endpoint=get("M8FLOW_OIDC_PLATFORM_END_SESSION_ENDPOINT") or None,
                     **platform_common,
                 )
             )
@@ -248,6 +294,12 @@ def _validated(config: IssuerConfig) -> IssuerConfig:
         raise OidcConfigurationError(
             f"Issuer template {config.issuer!r} needs discovery_url and a non-empty allowed_tenants list"
         )
-    if config.leeway_seconds < 0 or config.introspection_cache_seconds < 0:
-        raise OidcConfigurationError("leeway_seconds and introspection_cache_seconds must be >= 0")
+    if config.leeway_seconds < 0 or config.introspection_cache_seconds < 0 or config.jwks_refetch_cooldown_seconds < 0:
+        raise OidcConfigurationError(
+            "leeway_seconds, introspection_cache_seconds and jwks_refetch_cooldown_seconds must be >= 0"
+        )
+    if config.token_validation == "userinfo" and not config.tokeninfo_endpoint:
+        # Userinfo alone can't tell which client a token was issued to, so any
+        # app the user signed in to could replay its token here.
+        raise OidcConfigurationError("token_validation userinfo needs tokeninfo_endpoint to bind tokens to this client")
     return config

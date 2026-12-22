@@ -54,6 +54,7 @@ export function parseSessionView(body: unknown): SessionView | null {
     email: asString(record.email),
     trust_domain: asString(record.trust_domain),
     is_platform_session: record.is_platform_session === true,
+    is_super_admin: typeof record.is_super_admin === 'boolean' ? record.is_super_admin : null,
     selected_tenant: asString(record.selected_tenant),
     token_active_tenant: asTenant(record.token_active_tenant),
     switch_mode: asString(record.switch_mode),

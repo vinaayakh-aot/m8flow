@@ -7,6 +7,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from m8flow_backend.integrations.auth import get_auth_provider
+from m8flow_backend.integrations.auth.base.errors import CapabilityNotSupported
 from m8flow_backend.integrations.auth.base.models import TenantRef
 from m8flow_backend.db import db
 from m8flow_backend.startup.env_var_mapper import is_unit_testing_environment
@@ -163,9 +164,19 @@ def reconcile_default_shared_realm_tenant(flask_app: Any) -> None:
 
         try:
             tenant = get_auth_provider().directory_admin.get_tenant(TenantRef(alias=organization_alias))
+        except CapabilityNotSupported:
+            # A provider without a directory (or Auth0 without Management API
+            # credentials): the default tenant row keeps its configured id.
+            logger.info(
+                "shared_realm_bootstrap: the identity provider has no directory; "
+                "default tenant '%s' is not reconciled",
+                organization_alias,
+            )
+            return
         except Exception:
             logger.warning(
-                "shared_realm_bootstrap: unable to resolve default organization '%s' from Keycloak",
+                "shared_realm_bootstrap: unable to resolve default organization '%s' from the identity provider; "
+                "check that it exists there with this name",
                 organization_alias,
                 exc_info=True,
             )

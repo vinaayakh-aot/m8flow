@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any
-from urllib.parse import urlencode
 
 from m8flow_backend.integrations.auth.auth0.directory import Auth0Directory
 from m8flow_backend.integrations.auth.auth0.settings import PERMISSION_PREFIX, Auth0Settings
@@ -105,11 +104,15 @@ class Auth0Provider(OidcProvider):
     def switch_mode(self) -> SwitchMode:
         return SwitchMode.REAUTHORIZE
 
-    def build_tenant_login_url(self, *, redirect_uri: str, state: str, issuer: IssuerRef, tenant_ref: TenantRef) -> str:
-        """An authorize URL that issues a token for ``tenant_ref``'s organization."""
-        organization = self._require_directory().organization_id(tenant_ref)
-        url = self.build_login_url(redirect_uri=redirect_uri, state=state, issuer=issuer)
-        return f"{url}&{urlencode({'organization': organization})}"
+    def tenant_authorize_params(self, tenant_ref: TenantRef | None) -> dict[str, str] | None:
+        """``organization=<org_id>``: a token issued for ``tenant_ref``'s organization."""
+        if tenant_ref is None:
+            return None
+        if self._directory is None and (tenant_ref.id or "").startswith("org_"):
+            # Without the Management API, a tenant whose token named no m8flow
+            # tenant id is known by its Auth0 organization id already.
+            return {"organization": tenant_ref.id}
+        return {"organization": self._require_directory().organization_id(tenant_ref)}
 
     # --- directory -----------------------------------------------------------
 

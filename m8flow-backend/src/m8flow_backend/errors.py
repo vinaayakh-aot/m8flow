@@ -68,3 +68,19 @@ def map_bpmn_error(exc: BpmnCoreError) -> ApiError:
     if getattr(exc, "compensation_recovery_flushed", False):
         return ApiError("compensation_failed", "A compensation handler failed. Resolve the cause before retrying.", 500)
     return ApiError("bpmn_core_error", str(exc), 500)
+
+
+def map_auth_provider_error(exc: Exception) -> ApiError | None:
+    """The response for an auth-provider error that a route did not handle
+    itself, or ``None`` when ``exc`` has no specific mapping (a 500)."""
+    from m8flow_backend.integrations.auth.base.errors import CapabilityNotSupported, DirectoryRequestRejected
+
+    if isinstance(exc, CapabilityNotSupported):
+        return ApiError(
+            "identity_provider_capability_not_supported",
+            "The configured identity provider does not support this operation.",
+            501,
+        )
+    if isinstance(exc, DirectoryRequestRejected):
+        return ApiError("identity_provider_rejected_request", str(exc) or "The identity provider rejected the request.", 400)
+    return None

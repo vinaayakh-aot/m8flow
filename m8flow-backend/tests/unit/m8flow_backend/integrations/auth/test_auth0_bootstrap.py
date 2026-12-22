@@ -3,7 +3,15 @@ empty tenant, and on a second run only updates them (keeping other Action
 bindings)."""
 from __future__ import annotations
 
-from m8flow_backend.integrations.auth.auth0.bootstrap import ACTION_NAME, bootstrap
+import pytest
+
+from m8flow_backend.integrations.auth.auth0.bootstrap import (
+    ACTION_NAME,
+    SUPER_ADMIN_ROLE_NAME,
+    USERNAME_MAX_LENGTH,
+    bootstrap,
+    bootstrap_platform,
+)
 
 
 class _Recorder:
@@ -17,6 +25,10 @@ class _Recorder:
         self.connection_clients: dict[str, set[str]] = {}
         self.actions: list[dict] = []
         self.bindings: list[dict] = [{"action": {"id": "other"}, "display_name": "keep-me"}]
+        self.roles: list[dict] = []
+        self.role_permissions: dict[str, list[dict]] = {}
+        self.users: list[dict] = []
+        self.user_roles: dict[str, list[str]] = {}
 
     @staticmethod
     def segment(value):
@@ -32,6 +44,10 @@ class _Recorder:
             return {"actions": [a for a in self.actions if a["name"] == params["actionName"]]}
         if path == "actions/triggers/post-login/bindings":
             return {"bindings": self.bindings}
+        if path == "roles":
+            return [r for r in self.roles if params["name_filter"] in r["name"]]
+        if path == "users-by-email":
+            return [u for u in self.users if u["email"] == params["email"]]
         raise AssertionError(path)
 
     def post(self, path, json=None):
@@ -49,6 +65,20 @@ class _Recorder:
         if path == "actions/actions":
             self.actions.append({"id": "act1", **json})
             return self.actions[-1]
+        if path == "roles":
+            self.roles.append({"id": f"rol{len(self.roles) + 1}", **json})
+            return self.roles[-1]
+        if path.startswith("roles/") and path.endswith("/permissions"):
+            self.role_permissions.setdefault(path.split("/")[1], []).extend(json["permissions"])
+            return {}
+        if path == "users":
+            user = {"user_id": f"auth0|{len(self.users) + 1}", "identities": [{"connection": json["connection"]}],
+                    **json}
+            self.users.append(user)
+            return user
+        if path.startswith("users/") and path.endswith("/roles"):
+            self.user_roles.setdefault(path.split("/")[1], []).extend(json["roles"])
+            return {}
         return {}
 
     def patch(self, path, json):
@@ -132,3 +162,85 @@ def test_a_real_domain_keeps_the_callback_confirmation():
               connection="Username-Password-Authentication", log=lambda _msg: None)
 
     assert api.clients[0]["skip_non_verifiable_callback_uri_confirmation_prompt"] is False
+
+
+def test_access_tokens_live_as_long_as_keycloaks_by_default():
+    api = _Recorder()
+
+    _run(api)
+
+    [server] = api.servers
+    assert server["token_lifetime"] == server["token_lifetime_for_web"] == 1800
+
+
+def test_usernames_can_hold_an_email_address():
+    api = _Recorder()
+
+    _run(api)
+
+    assert api.connections[0]["options"]["validation"]["username"]["max"] == USERNAME_MAX_LENGTH
+
+
+def test_a_short_username_limit_on_an_existing_connection_is_raised():
+    api = _Recorder()
+    api.connections.append({"id": "con1", "name": "Username-Password-Authentication",
+                            "options": {"requires_username": True, "brute_force_protection": True}})
+
+    _run(api)
+
+    assert ("PATCH", "connections/con1") in api.calls
+    options = api.connections[0]["options"]
+    assert options["validation"]["username"]["max"] == USERNAME_MAX_LENGTH
+    assert options["brute_force_protection"] is True
+
+
+def _run_platform(api, **kwargs):
+    return bootstrap_platform(api, domain="ops.auth0.example", api_identifier="https://api.m8flow.local",
+                              app_name="m8flow", backend_url="http://localhost:6840",
+                              designer_url="http://localhost:6853", connection="Username-Password-Authentication",
+                              log=lambda _msg: None, **kwargs)
+
+
+def test_the_platform_tenant_gets_a_super_admin_role_and_prints_platform_variables():
+    api = _Recorder()
+
+    env = _run_platform(api)
+
+    [role] = api.roles
+    assert role["name"] == SUPER_ADMIN_ROLE_NAME
+    assert api.role_permissions[role["id"]] == [
+        {"resource_server_identifier": "https://api.m8flow.local", "permission_name": "m8flow:super-admin"}
+    ]
+    assert api.users == []
+    assert env == {
+        "M8FLOW_OIDC_PLATFORM_ISSUER": "https://ops.auth0.example/",
+        "M8FLOW_OIDC_PLATFORM_CLIENT_ID": "cid",
+        "M8FLOW_OIDC_PLATFORM_CLIENT_SECRET": "csecret",
+    }
+
+
+def test_the_platform_super_admin_user_is_created_once_and_holds_the_role():
+    api = _Recorder()
+
+    _run_platform(api, super_admin_username="root", super_admin_email="ops@example.com", super_admin_password="pw")
+    _run_platform(api, super_admin_username="root", super_admin_email="ops@example.com")
+
+    [user] = api.users
+    assert user["username"] == "root" and user["email_verified"] is True
+    assert len(api.roles) == 1
+    assert api.user_roles[user["user_id"]] == ["rol1", "rol1"]
+
+
+def test_a_new_super_admin_user_needs_a_password():
+    with pytest.raises(ValueError, match="M8FLOW_AUTH0_SUPER_ADMIN_PASSWORD"):
+        _run_platform(_Recorder(), super_admin_username="root", super_admin_email="ops@example.com")
+
+
+def test_the_application_signs_id_tokens_with_rs256():
+    api = _Recorder()
+    api.clients.append({"client_id": "cid", "name": "m8flow", "jwt_configuration": {"alg": "HS256", "lifetime_in_seconds": 36000,
+                                                                      "secret_encoded": False}})
+
+    _run(api)
+
+    assert api.clients[0]["jwt_configuration"] == {"alg": "RS256", "lifetime_in_seconds": 36000}

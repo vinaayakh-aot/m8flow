@@ -1,5 +1,5 @@
 # m8flow-backend/src/m8flow_backend/routes/login_controller.py
-"""Browser-redirect Keycloak login/logout.
+"""Browser-redirect login/logout against the configured identity provider.
 
 `POST /v1.0/login` (routes/v1.py) is a JSON credentials endpoint that mints an
 internal token directly — it does not talk to Keycloak. This module is the
@@ -26,18 +26,21 @@ This gap was later filled by this module.
 """
 from __future__ import annotations
 
-import ast
-import base64
 import logging
-import secrets
-from urllib.parse import unquote
+import os
 
-from flask import Response, jsonify, redirect, request
+from flask import Response, current_app, jsonify, redirect, request
 
 from m8flow_backend.errors import ApiError
 from m8flow_backend.integrations.auth import get_auth_provider
 from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable, TokenInvalid
 from m8flow_backend.integrations.auth.base.models import IssuerRef, TenantRef
+from m8flow_backend.integrations.auth.core.login import (
+    TRANSACTION_MAX_AGE_SECONDS,
+    LoginError,
+    LoginFlow,
+    LoginRestart,
+)
 from m8flow_backend.auth.tenant_context import SELECTED_TENANT_COOKIE_NAME
 from m8flow_backend.routes.session_cookies import (
     clear_session_cookie,
@@ -53,49 +56,24 @@ from m8flow_backend.routes.safe_redirect import (
 
 logger = logging.getLogger(__name__)
 
-_OAUTH_NONCE_COOKIE = "m8flow_oauth_nonce"
-# Must outlive Keycloak's login page (accessCodeLifespanLogin, see
-# M8FLOW_KEYCLOAK_ACCESS_CODE_LIFESPAN_LOGIN in docker/keycloak-entrypoint.sh),
-# or a form left idle completes into a callback whose nonce cookie is gone.
-_OAUTH_NONCE_MAX_AGE = 3600
 _LOGIN_RETURN_PATH = "/v1.0/login_return"
-
-
-def _nonce_cookie_name(nonce: str) -> str:
-    return f"{_OAUTH_NONCE_COOKIE}_{nonce}"
+#: Overrides the callback URL (``https://app.example/v1.0/login_return``)
+#: when the backend runs behind a proxy that rewrites the host or scheme, so
+#: the ``redirect_uri`` matches the one registered at the IdP exactly.
+_REDIRECT_URI_ENV = "M8FLOW_AUTH_REDIRECT_URI"
 
 
 def _redirect_uri() -> str:
-    """Callback URL registered on the m8flow-backend client (its redirectUris
-    entry is a wildcard on this backend's own origin, e.g. http://localhost:6840/*)."""
+    """Callback URL registered on the IdP client (for Keycloak, a wildcard on
+    this backend's own origin, e.g. http://localhost:6840/*)."""
+    configured = (os.environ.get(_REDIRECT_URI_ENV) or "").strip()
+    if configured:
+        return configured
     return f"{request.host_url.rstrip('/')}{_LOGIN_RETURN_PATH}"
 
 
-def _encode_state(*, authentication_identifier: str, redirect_url: str, nonce: str, restarted: bool) -> str:
-    """Base64-encode a Python dict repr for the OAuth `state` param.
-
-    The format (base64 -> ast.literal_eval) is decoded back by login_return in
-    this controller.
-    """
-    state_dict = {
-        "authentication_identifier": authentication_identifier,
-        "redirect_url": redirect_url,
-        "nonce": nonce,
-    }
-    if restarted:
-        state_dict["restarted"] = "1"
-    return base64.b64encode(str(state_dict).encode("utf-8")).decode("ascii")
-
-
-def _decode_state(state: str | None) -> dict[str, str] | None:
-    if not state:
-        return None
-    try:
-        raw = base64.b64decode(unquote(state)).decode("utf-8")
-        state_dict = ast.literal_eval(raw)
-    except Exception:
-        return None
-    return state_dict if isinstance(state_dict, dict) else None
+def _login_flow() -> LoginFlow:
+    return LoginFlow(get_auth_provider(), secret=str(current_app.config.get("SECRET_KEY") or ""))
 
 
 def login() -> Response:
@@ -122,14 +100,12 @@ def login() -> Response:
     if finalization is not None:
         return _finalization_response(finalization, redirect_url=redirect_url)
 
-    identifier = (
-        (request.args.get("authentication_identifier") or "").strip()
-        or get_auth_provider().default_issuer().value
-    )
+    flow = _login_flow()
+    issuer = flow.resolve_issuer(request.args.get("authentication_identifier"))
     # Optional OIDC prompt (e.g. login) — used after logout so a leftover SSO
     # session in another realm cannot silently re-authenticate.
     prompt = (request.args.get("prompt") or "").strip() or None
-    return _start_login(identifier=identifier, redirect_url=redirect_url, prompt=prompt, restarted=False)
+    return _start_login(identifier=issuer.value, redirect_url=redirect_url, prompt=prompt, restarted=False)
 
 
 def _finalization_response(finalization, *, redirect_url: str) -> Response:
@@ -173,36 +149,25 @@ def _start_login(
     restarted: bool,
     tenant_ref: TenantRef | None = None,
 ) -> Response:
-    nonce = secrets.token_urlsafe(24)
-    state = _encode_state(
-        authentication_identifier=identifier, redirect_url=redirect_url, nonce=nonce, restarted=restarted
+    start = _login_flow().begin(
+        issuer=IssuerRef(value=identifier),
+        redirect_uri=_redirect_uri(),
+        return_to=redirect_url,
+        prompt=prompt,
+        restarted=restarted,
+        tenant_ref=tenant_ref,
     )
-    if tenant_ref is not None:
-        auth_url = get_auth_provider().build_tenant_login_url(
-            redirect_uri=_redirect_uri(),
-            state=state,
-            issuer=IssuerRef(value=identifier),
-            tenant_ref=tenant_ref,
-        )
-    else:
-        auth_url = get_auth_provider().build_login_url(
-            redirect_uri=_redirect_uri(),
-            state=state,
-            issuer=IssuerRef(value=identifier),
-            prompt=prompt,
-        )
-
-    response = redirect(auth_url)
+    response = redirect(start.url)
     # httpOnly + scoped to the callback path: only ever read back by login_return,
     # never needed (or wanted) in frontend JS.
-    # One cookie per attempt (named by its nonce): a single shared slot gets
-    # overwritten when several /login starts race (parallel 401s, another tab),
-    # failing the earlier attempt's callback with invalid_state.
+    # One cookie per attempt: a single shared slot gets overwritten when
+    # several /login starts race (parallel 401s, another tab), failing the
+    # earlier attempt's callback with invalid_state.
     set_session_cookie(
         response,
-        _nonce_cookie_name(nonce),
-        nonce,
-        max_age=_OAUTH_NONCE_MAX_AGE,
+        start.cookie_name,
+        start.cookie_value,
+        max_age=TRANSACTION_MAX_AGE_SECONDS,
         path=_LOGIN_RETURN_PATH,
         httponly=True,
     )
@@ -210,47 +175,40 @@ def _start_login(
 
 
 def login_return() -> Response:
-    """GET /v1.0/login_return - Keycloak's OAuth authorization-code callback."""
+    """GET /v1.0/login_return - the IdP's OAuth authorization-code callback."""
     error = request.args.get("error")
     if error:
         raise ApiError("keycloak_login_failed", request.args.get("error_description") or error, 401)
 
-    state = _decode_state(request.args.get("state"))
-    if not state:
-        raise ApiError("invalid_state", "Missing or malformed state parameter", 400)
-
-    # state is unauthenticated until the nonce check below, and the restart path uses it before then.
-    identifier = state.get("authentication_identifier")
-    if not isinstance(identifier, str) or not identifier:
-        identifier = get_auth_provider().default_issuer().value
-    redirect_url = safe_redirect_or_fallback(state.get("redirect_url"))
-
-    nonce = state.get("nonce")
-    if not isinstance(nonce, str) or not nonce or request.cookies.get(_nonce_cookie_name(nonce)) != nonce:
-        if state.get("restarted"):
-            raise ApiError("invalid_state", "state did not match the expected login attempt", 400)
-        # Nonce cookie expired (Keycloak page left idle) or never reached this
-        # browser. Never exchange this code; start a fresh attempt instead. The
-        # Keycloak SSO session the user just created finishes it without a form.
-        # `restarted` allows one retry so blocked cookies can't loop forever.
-        return _start_login(identifier=identifier, redirect_url=redirect_url, prompt=None, restarted=True)
-
-    code = request.args.get("code")
-    if not code:
-        raise ApiError("missing_code", "code is required", 400)
-
     try:
-        token_set = get_auth_provider().exchange_code(
-            code=code,
+        result = _login_flow().complete(
+            params=request.args,
+            cookies=request.cookies,
             redirect_uri=_redirect_uri(),
-            issuer=IssuerRef(value=identifier),
         )
-    except (TokenInvalid, ProviderUnavailable):
+    except LoginError as exc:
+        raise ApiError(exc.code, exc.message, 400) from None
+    except (TokenInvalid, ProviderUnavailable) as exc:
+        # The browser only learns that sign-in failed; the reason goes to the log.
+        hint = (
+            " -- the IdP signs ID tokens with a shared secret; set its client to sign them with RS256"
+            if "algorithm 'HS" in str(exc)
+            else ""
+        )
+        logger.warning("login_return: sign-in failed: %s: %s%s", type(exc).__name__, exc, hint)
         raise ApiError("keycloak_token_exchange_failed", "Could not complete sign-in", 401) from None
 
+    redirect_url = safe_redirect_or_fallback(result.return_to)
+    if isinstance(result, LoginRestart):
+        # The transaction cookie expired (IdP page left idle) or never reached
+        # this browser. Never exchange this code; start a fresh attempt
+        # instead. The IdP SSO session the user just created finishes it
+        # without a form. One restart only, so blocked cookies can't loop.
+        return _start_login(identifier=result.issuer.value, redirect_url=redirect_url, prompt=None, restarted=True)
+
     response = redirect(redirect_url)
-    clear_session_cookie(response, _nonce_cookie_name(nonce), path=_LOGIN_RETURN_PATH, httponly=True)
-    set_token_cookies(response, token_set_as_dict(token_set), identifier=identifier)
+    clear_session_cookie(response, result.cookie_name, path=_LOGIN_RETURN_PATH, httponly=True)
+    set_token_cookies(response, token_set_as_dict(result.tokens), identifier=result.issuer.value)
     return response
 
 
@@ -308,15 +266,26 @@ def logout() -> Response:
         (used for anonymous/public-user sessions with no real Keycloak login).
     """
     redirect_url = safe_redirect_or_fallback(request.args.get("redirect_url") or "/")
-    identifier = (
-        request.args.get("authentication_identifier")
-        or request.cookies.get("authentication_identifier")
-        or get_auth_provider().default_issuer().value
+    flow = _login_flow()
+    hint = request.args.get("authentication_identifier") or request.cookies.get("authentication_identifier")
+    identifier = flow.resolve_issuer(hint).value if flow.hardened else (
+        hint or get_auth_provider().default_issuer().value
     )
     id_token = request.args.get("id_token") or request.cookies.get("id_token")
     backend_only = (request.args.get("backend_only") or "").strip().lower() == "true"
 
-    if not backend_only and id_token:
+    if flow.hardened and not backend_only:
+        # End the IdP session even when the id_token cookie has expired: the
+        # logout URL names the client instead. Revoke the refresh token too.
+        refresh_token = request.cookies.get("refresh_token")
+        if refresh_token:
+            get_auth_provider().revoke_refresh_token(refresh_token=refresh_token, issuer=IssuerRef(value=identifier))
+        target = get_auth_provider().build_logout_url(
+            issuer=IssuerRef(value=identifier),
+            redirect_uri=redirect_url,
+            id_token_hint=id_token or None,
+        )
+    elif not backend_only and id_token:
         target = get_auth_provider().build_logout_url(
             issuer=IssuerRef(value=identifier),
             redirect_uri=redirect_url,

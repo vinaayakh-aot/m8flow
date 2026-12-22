@@ -200,6 +200,7 @@ def test_session_view_has_a_fixed_key_set_and_keycloak_reports_every_capability(
         "email",
         "trust_domain",
         "is_platform_session",
+        "is_super_admin",
         "selected_tenant",
         "token_active_tenant",
         "switch_mode",

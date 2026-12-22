@@ -217,6 +217,8 @@ def try_finalize_shared_realm_session() -> TenantFinalization | None:
     from m8flow_backend.services.tenant_service import TenantService
 
     tenant_info = TenantService.check_tenant_exists(tenant_alias)
+    if not tenant_info.get("exists") and _provision_tenant_from_token(service.provider, claims, tenant_alias):
+        tenant_info = TenantService.check_tenant_exists(tenant_alias)
     if not tenant_info.get("exists"):
         raise ApiError("tenant_not_found", "Tenant not found", 404)
     selected_tenant_id = str(tenant_info["tenant_id"])
@@ -291,6 +293,35 @@ def try_finalize_shared_realm_session() -> TenantFinalization | None:
         token_tenant=claims.active_tenant_ref,
     )
     return TenantFinalization(identifier=identifier, tenant_id=selected_tenant_id, outcome=outcome)
+
+
+def _provision_tenant_from_token(provider, claims, tenant_alias: str) -> bool:
+    """Create the local tenant row for a tenant the verified token names,
+    when the provider allows it (``may_provision_tenant``; off by default).
+    Only ever a tenant the token itself lists, so a user can't create or
+    enter a tenant their IdP didn't put them in."""
+    membership = next(
+        (
+            m
+            for m in claims.memberships
+            if tenant_alias in {m.tenant_ref.id, m.tenant_ref.alias} - {None}
+        ),
+        None,
+    )
+    may_provision = getattr(provider, "may_provision_tenant", None)
+    # `is True`: a test double without the method (or a MagicMock) never provisions.
+    if membership is None or not callable(may_provision) or may_provision(claims, membership.tenant_ref) is not True:
+        return False
+    from m8flow_backend import identity
+
+    ref = membership.tenant_ref
+    identity.create_tenant_if_not_exists(
+        tenant_id=ref.id or ref.alias or tenant_alias,
+        name=ref.name or ref.alias or tenant_alias,
+        slug=ref.alias or ref.id or tenant_alias,
+    )
+    logger.info("tenant_finalization: provisioned tenant %s from a verified token", ref.alias or ref.id)
+    return True
 
 
 def _request_tenant_hint() -> str:

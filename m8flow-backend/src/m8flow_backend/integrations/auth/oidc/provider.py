@@ -30,7 +30,11 @@ from m8flow_backend.integrations.auth.base.models import (
     VerifiedClaims,
 )
 from m8flow_backend.integrations.auth.base.oidc import OidcAuthProvider
-from m8flow_backend.integrations.auth.core.contract import apply_contract_claim, contract_claims_enabled
+from m8flow_backend.integrations.auth.core.contract import (
+    apply_contract_claim,
+    contract_claim_key,
+    contract_claims_enabled,
+)
 from m8flow_backend.integrations.auth.oidc.client import GenericOidcClient
 from m8flow_backend.integrations.auth.oidc.settings import IssuerConfig, OidcSettings
 
@@ -48,15 +52,24 @@ class OidcProvider(OidcAuthProvider):
     # --- verification --------------------------------------------------------
 
     def verify_token(self, token: str) -> VerifiedClaims:
-        config = self._introspection_issuer_for(token)
-        if config is None:
-            return super().verify_token(token)
-        return self.claims_from_payload(self._client.introspect(token, config))
+        """Validate ``token`` with its issuer's strategy: a JWT locally, an
+        opaque token by RFC 7662 introspection or by tokeninfo + userinfo."""
+        config, strategy = self._strategy_for(token)
+        if strategy == "introspection":
+            payload = self._client.introspect(token, config)
+        elif strategy == "userinfo":
+            payload = self._client.validate_with_userinfo(token, config)
+        else:
+            payload = self._client.verify_access_token(token)
+            config = self._settings.resolve(payload.get("iss")) or config
+            if config is not None and config.userinfo_enrichment and self._missing_profile(payload):
+                payload = self._client.enrich_from_userinfo(payload, token, config)
+        return self.claims_from_payload(payload)
 
-    def _introspection_issuer_for(self, token: str) -> IssuerConfig | None:
-        """The issuer to introspect ``token`` with, or ``None`` to validate it
-        locally as a JWT. A JWS is routed by its (unverified) ``iss``; an
-        opaque token goes to the first issuer configured for introspection."""
+    def _strategy_for(self, token: str) -> tuple[IssuerConfig | None, str]:
+        """The issuer and validation strategy for ``token``. A JWS is routed by
+        its (unverified) ``iss``; an opaque token goes to the first issuer
+        configured for an opaque-token strategy."""
         if not isinstance(token, str) or not token:
             raise TokenInvalid("Token is malformed")
         if token.count(".") == 2:
@@ -68,11 +81,19 @@ class OidcProvider(OidcAuthProvider):
                 unverified = None
             if isinstance(unverified, dict):
                 config = self._settings.resolve(unverified.get("iss"))
-                return config if config is not None and config.token_validation == "introspection" else None
-        config = next((c for c in self._settings.issuers if c.token_validation == "introspection"), None)
+                if config is not None and config.token_validation == "introspection":
+                    return config, "introspection"
+                return config, "jwt"
+        config = next((c for c in self._settings.issuers if c.token_validation in ("introspection", "userinfo")), None)
         if config is None:
             raise TokenInvalid("Token is malformed")
-        return config
+        return config, config.token_validation
+
+    def _missing_profile(self, payload: dict[str, Any]) -> bool:
+        mapping = self._settings.claims
+        username_claims = [path for path in mapping.username_claims if path != "sub"]
+        has_username = any(isinstance(payload.get(path), str) and payload.get(path) for path in username_claims)
+        return not has_username or not payload.get(mapping.email_claim)
 
     def map_claims(self, payload: dict[str, Any]) -> VerifiedClaims:
         """Resolve the issuer, apply the ``ClaimMapping``, then the adapter's
@@ -88,7 +109,18 @@ class OidcProvider(OidcAuthProvider):
 
     def extend_claims(self, claims: VerifiedClaims, payload: dict[str, Any], config: IssuerConfig) -> VerifiedClaims:
         """The adapter's step on top of the ``ClaimMapping`` result. Default:
-        the m8flow contract claim, when ``M8FLOW_AUTH_CONTRACT_CLAIMS`` is on."""
+        the m8flow contract claim, when ``M8FLOW_AUTH_CONTRACT_CLAIMS`` is on;
+        otherwise a token that names no tenant belongs to the default tenant."""
+        contract_present = contract_claims_enabled() and contract_claim_key() in payload
+        if not claims.memberships and not contract_present:
+            # The IdP has no tenant concept (or the claim is absent): the
+            # user works in the default tenant with the token's roles.
+            claims = self._settings.claims.to_verified_claims(
+                payload,
+                issuer_key=config.key,
+                trust_domain=config.trust_domain,
+                default_tenant=self._settings.default_tenant,
+            )
         if contract_claims_enabled():
             tenant_roles = {role for m in claims.memberships for role in m.roles}
             claims = apply_contract_claim(
@@ -99,6 +131,23 @@ class OidcProvider(OidcAuthProvider):
                 top_level_roles=[role for role in claims.roles if role not in tenant_roles],
             )
         return claims
+
+    # --- login ----------------------------------------------------------------
+
+    @property
+    def login_hardening(self) -> bool:
+        """PKCE, nonce and ID-token validation on every sign-in: this
+        provider has no older behaviour to preserve."""
+        return True
+
+    def may_provision_tenant(self, claims: VerifiedClaims, tenant_ref: TenantRef) -> bool:
+        config = self._settings.resolve(claims.issuer)
+        if config is None or not config.provision_tenants:
+            return False
+        if config.trust_domain is TrustDomain.PLATFORM:
+            return False
+        # Only a tenant the verified token itself names.
+        return any(m.tenant_ref.shares_identifier_with(tenant_ref) for m in claims.memberships)
 
     # --- topology facts ------------------------------------------------------
 

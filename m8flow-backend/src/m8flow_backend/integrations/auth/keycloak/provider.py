@@ -128,6 +128,13 @@ class KeycloakAuthProvider(OidcAuthProvider):
             value=None,
         )
 
+    @property
+    def login_hardening(self) -> bool:
+        """Opt-in through ``M8FLOW_AUTH_LOGIN_HARDENING`` (default off)."""
+        from m8flow_backend.integrations.auth.keycloak.settings import login_hardening_enabled
+
+        return login_hardening_enabled()
+
     def default_issuer(self) -> IssuerRef:
         return IssuerRef(value=shared_realm_name())
 

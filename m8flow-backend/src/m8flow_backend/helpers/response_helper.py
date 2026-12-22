@@ -4,7 +4,8 @@ import logging
 
 from flask import jsonify, make_response
 
-from m8flow_backend.errors import ApiError
+from m8flow_backend.errors import ApiError, map_auth_provider_error
+from m8flow_backend.integrations.auth.base.errors import CapabilityNotSupported, DirectoryRequestRejected
 
 LOGGER = logging.getLogger(__name__)
 
@@ -26,6 +27,10 @@ def handle_api_errors(f):
             return f(*args, **kwargs)
         except ApiError as e:
             return make_response(jsonify(e.to_dict()), e.status_code)
+        except (CapabilityNotSupported, DirectoryRequestRejected) as exception:
+            mapped = map_auth_provider_error(exception)
+            LOGGER.warning("%s in %s: %s", type(exception).__name__, getattr(f, "__name__", "route"), exception)
+            return make_response(jsonify(mapped.to_dict()), mapped.status_code)
         except Exception as exception:
             # Log before flattening to a message. Without this an unexpected error
             # reaches the client as a bare string and leaves NO trace on the server,
