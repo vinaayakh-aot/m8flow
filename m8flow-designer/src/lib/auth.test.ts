@@ -258,5 +258,8 @@ describe('provider-neutral session view', () => {
     expect(offersDesignerPlatformLogin()).toBe(false);
     cacheAuthConfig({ provider: 'auth0', platform_login: true });
     expect(offersDesignerPlatformLogin()).toBe(true);
+    // The IdP's own page links to the platform sign-in, as Keycloak's theme does.
+    cacheAuthConfig({ provider: 'auth0', platform_login: true, platform_login_on_idp_page: true });
+    expect(offersDesignerPlatformLogin()).toBe(false);
   });
 });

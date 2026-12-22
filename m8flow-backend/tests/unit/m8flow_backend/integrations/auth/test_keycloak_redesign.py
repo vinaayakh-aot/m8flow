@@ -18,7 +18,6 @@ from m8flow_backend.integrations.auth.base.models import IssuerRef, Membership, 
 from m8flow_backend.integrations.auth.base.oidc import IssuerPolicy, OidcClient
 from m8flow_backend.integrations.auth.core import AuthService
 from m8flow_backend.integrations.auth.core.contract import CONTRACT_CLAIMS_ENV, DEFAULT_CONTRACT_CLAIM_KEY
-from m8flow_backend.integrations.auth.keycloak.jwks import reset_jwks_cache
 from m8flow_backend.integrations.auth.keycloak.oidc import oidc_client
 from m8flow_backend.integrations.auth.keycloak.provider import KeycloakAuthProvider
 from m8flow_backend.integrations.auth.keycloak.settings import KeycloakSettings, reset_keycloak_settings
@@ -59,10 +58,10 @@ def make_provider():
         reset_keycloak_settings()
         return KeycloakAuthProvider(_settings(**overrides))
 
-    reset_jwks_cache()
+    oidc_client.reset_cache()
     yield _make
     reset_keycloak_settings()
-    reset_jwks_cache()
+    oidc_client.reset_cache()
 
 
 # --- issuer classification ---------------------------------------------------
@@ -120,7 +119,7 @@ def test_map_claims_stamps_issuer_key_and_domain(make_provider):
 )
 def test_strict_issuers_trust_only_configured_realms(make_provider, issuer, expected):
     make_provider(strict_issuers=True, trusted_realm_names=("extra-realm",))
-    assert oidc_client._issuer_and_realm_allowed(issuer) is expected
+    assert bool(oidc_client.issuer_key(issuer)) is expected
 
 
 def test_strict_issuers_reject_tokens_without_audience(make_provider):

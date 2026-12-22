@@ -1,10 +1,10 @@
-"""Host-owned issuer trust policy (``integrations.auth.core.trust``)."""
+"""Host-owned issuer trust policy (``integrations.auth.base.trust``)."""
 from __future__ import annotations
 
 import pytest
 
 from m8flow_backend.integrations.auth.base.models import Membership, TenantRef, TrustDomain, VerifiedClaims
-from m8flow_backend.integrations.auth.core.trust import enforce_trust_policy
+from m8flow_backend.integrations.auth.base.trust import enforce_trust_policy
 
 
 def _claims() -> VerifiedClaims:

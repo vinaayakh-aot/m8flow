@@ -97,9 +97,54 @@ roles named `<tenant-slug>/<group>` to them there.
 
 ## Add platform administrators
 
-`super-admin` is honoured only from an issuer that m8flow trusts as a
-platform issuer. One Auth0 tenant has a single issuer, so platform
-administrators sign in through a second Auth0 tenant.
+m8flow honours `super-admin` only in a platform session, never in a tenant
+session. Platform administrators get one in one of two ways:
+
+- **Through a platform organization in the same tenant.** No second tenant to
+  run. Platform administrators and tenant users share one Auth0 tenant and
+  user directory, so an Auth0 dashboard administrator can make anyone a
+  platform administrator.
+- **Through a second Auth0 tenant.** Platform administrators live in their
+  own tenant with their own issuer, like the Keycloak `master` realm. Choose
+  this when platform access must be administered apart from tenant users.
+
+### Through a platform organization in the same tenant
+
+A token Auth0 issues for the platform organization is a platform session. A
+token for any other organization never is, whatever roles it carries. The
+platform organization is never an m8flow tenant: it is not listed, switched
+to, or administered as one.
+
+1. From `m8flow-backend`, after the main set-up, run:
+
+   ```bash
+   M8FLOW_AUTH0_MGMT_CLIENT_ID=<mgmt-client-id> \
+   M8FLOW_AUTH0_MGMT_CLIENT_SECRET=<mgmt-client-secret> \
+   M8FLOW_AUTH0_SUPER_ADMIN_PASSWORD=<password> \
+   .venv/bin/python bin/auth0_bootstrap.py --platform-organization \
+       --domain <tenant>.auth0.com \
+       --super-admin-username super-admin \
+       --super-admin-email ops@example.com
+   ```
+
+   It creates the organization `m8flow-platform` (pass a name after
+   `--platform-organization` to change it), the role `m8flow super-admin`
+   with the `m8flow:super-admin` permission, and the user as a member of the
+   organization holding that role there. The role is assigned in the
+   organization only, never tenant-wide.
+2. Add the variable it prints to `.env`:
+
+   ```bash
+   M8FLOW_AUTH0_PLATFORM_ORGANIZATION=org_...
+   ```
+
+3. Restart the backend.
+
+To add another platform administrator, add the user to the platform
+organization in the Auth0 dashboard and assign them the `m8flow super-admin`
+role there.
+
+### Through a second Auth0 tenant
 
 To add platform administrators, follow these steps:
 
@@ -144,6 +189,22 @@ The designer's sign-in page now shows **Platform admin sign in**. A platform
 administrator selects tenants in the designer without signing in to an
 organization, so the token keeps `super-admin` in every tenant.
 
+### Link the platform sign-in from Auth0's login page
+
+By default the designer shows **Sign in** and **Platform admin sign in**
+before it sends you to Auth0. To put the link on Auth0's login page instead,
+as the Keycloak theme does, add `--login-page-platform-link` to the
+`--platform-organization` run. It sets Auth0's login page template and prints
+`M8FLOW_AUTH0_LOGIN_PAGE_PLATFORM_LINK=true`; add that to `.env` and the
+designer goes straight to Auth0.
+
+Auth0 allows login page templates only on a tenant with a
+[custom domain](https://auth0.com/docs/customize/custom-domains), and shows
+them only on that domain, so `M8FLOW_OIDC_ISSUER` must be the custom domain.
+The Management API application also needs the `update:branding` scope.
+Without these the script prints a warning and the designer keeps its own
+button.
+
 ## How sign-in and tenant switching work
 
 1. A user signs in without an organization. The token names no tenant yet.
@@ -187,6 +248,8 @@ sign-in parameter `audience=<first M8FLOW_OIDC_AUDIENCES value>`.
 | `M8FLOW_AUTH0_CONNECTION` | `Username-Password-Authentication` | The database connection that holds m8flow users. |
 | `M8FLOW_AUTH0_API_IDENTIFIER` | the first `M8FLOW_OIDC_AUDIENCES` value | The API that holds the `m8flow:*` permissions. |
 | `M8FLOW_AUTH0_CLAIM_NAMESPACE` | `https://m8flow.io` | The namespace of the claims the post-login Action adds. It must match `NAMESPACE` in the Action. |
+| `M8FLOW_AUTH0_PLATFORM_ORGANIZATION` | empty | The id (`org_...`) of the organization platform administrators sign in through. See [Through a platform organization in the same tenant](#through-a-platform-organization-in-the-same-tenant). Don't combine it with `M8FLOW_OIDC_PLATFORM_ISSUER`. |
+| `M8FLOW_AUTH0_LOGIN_PAGE_PLATFORM_LINK` | `false` | `true` when Auth0's login page links to the platform sign-in, so the designer doesn't show its own button. |
 
 ## Sessions and sign-out
 
@@ -234,7 +297,8 @@ sign-in parameter `audience=<first M8FLOW_OIDC_AUDIENCES value>`.
 | Accepting an invitation fails with `identity_provider_rejected_request` | Auth0 refused the user, for example the password doesn't meet the connection's password policy. | Use a password that meets the policy shown in the error. |
 | Sign-in fails and the backend log shows `Unsupported token algorithm 'HS256'` | The application signs ID tokens with its client secret. | Rerun the bootstrap script, or set **Advanced Settings → OAuth → JSON Web Token Signature Algorithm** to RS256. |
 | An invited user signs in with a generated username | The post-login Action predates `app_metadata.m8flow_username`. | Rerun the bootstrap script to redeploy the Action. |
-| No **Platform admin sign in** on the sign-in page | No platform issuer is configured. | Follow [Add platform administrators](#add-platform-administrators). |
+| No **Platform admin sign in** on the sign-in page | No platform organization or platform tenant is configured. | Follow [Add platform administrators](#add-platform-administrators). |
+| Platform administrator signs in but isn't a super-admin | The user holds `m8flow super-admin` tenant-wide, or not in the platform organization. | Assign the role to the user inside the platform organization. |
 
 ## Related pages
 

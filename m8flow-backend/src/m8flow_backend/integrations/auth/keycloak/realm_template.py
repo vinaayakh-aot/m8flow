@@ -41,7 +41,6 @@ FRONTEND_CLIENT_ID = "spiffworkflow-frontend"
 POST_LOGOUT_REDIRECT_URIS_ATTR = "post.logout.redirect.uris"
 GROUPS_CLAIM_NAME = "groups"
 ROLES_CLAIM_NAME = "roles"
-NORMALIZED_GROUP_MAPPER_PROVIDER_ID = "oidc-normalized-group-membership-mapper"
 # Names reserved for global (non-tenant) administration; never cloned into tenant realms.
 GLOBAL_ONLY_REALM_ROLE_NAMES = frozenset({"super-admin"})
 GLOBAL_ONLY_USERNAMES = frozenset({"super-admin"})
@@ -106,22 +105,6 @@ def load_default_organizational_group_paths() -> list[str]:
     return normalize_organizational_group_identifiers(
         [group_path for group_path in raw_group_paths if isinstance(group_path, str)]
     )
-
-
-def default_organizational_group_names() -> tuple[str, ...]:
-    """Return the canonical top-level organization group names for workflow membership."""
-    group_names: list[str] = []
-    seen: set[str] = set()
-
-    for group_path in load_default_organizational_group_paths():
-        normalized_path = normalize_organizational_group_identifier(group_path)
-        group_name = normalized_path.strip("/").split("/")[-1].strip() if normalized_path else ""
-        if not group_name or group_name in seen:
-            continue
-        seen.add(group_name)
-        group_names.append(group_name)
-
-    return tuple(group_names)
 
 
 def _normalized_keycloak_group_path(group: dict[str, Any], parent_path: str = "") -> str:

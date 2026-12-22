@@ -152,13 +152,6 @@ def ensure_request_can_access_tenant(
     if is_super_admin_request():
         return
 
-    # Master-realm requests are treated as global (no tenant scope). The
-    # ``_m8flow_global_request`` flag is a legacy no-op (the sync global tenant
-    # resolver that set it was retired); kept as a defensive hook. Master
-    # super-admin access is covered by is_super_admin_request() above.
-    if getattr(g, "_m8flow_global_request", False):
-        return
-
     request_tenant_identifiers = _normalized_request_tenant_identifiers()
     if not request_tenant_identifiers:
         raise ApiError(

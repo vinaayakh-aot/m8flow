@@ -43,7 +43,8 @@ from m8flow_backend.integrations.auth.core.cache import (
     membership_cache,
     membership_cache_ttl_seconds,
 )
-from m8flow_backend.integrations.auth.core.switching import SwitchMode, SwitchOutcome
+from m8flow_backend.integrations.auth.base.models import SwitchMode
+from m8flow_backend.integrations.auth.core.switching import SwitchOutcome
 
 logger = logging.getLogger(__name__)
 

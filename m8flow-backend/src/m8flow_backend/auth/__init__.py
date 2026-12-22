@@ -5,8 +5,9 @@ request-binding helpers (bind.py) that most external callers reach for.
 Internals: tenant_context.py (leaf ContextVar/constants), canonicalize.py
 (DB-backed tenant-identifier resolution), claims.py (pure JWT claim
 parsing), identity_helpers.py (shared-realm provisioning + group-identifier
-utilities), resolve.py (pure active-tenant SELECTION core), ports.py /
-adapters.py (the Directory/TenantRepo seam), bind.py (request-time BINDING:
+utilities), resolve.py (pure active-tenant SELECTION core), adapters.py (the
+production Directory adapter for the ``integrations.auth.core.membership``
+seam), bind.py (request-time BINDING:
 RLS, ContextVar lifecycle, super-admin/tenant-required checks).
 """
 
@@ -37,7 +38,6 @@ from m8flow_backend.auth.bind import (  # noqa: F401 -- re-exported public surfa
     bind_request_tenant,
     install_postgres_rls_hook,
     install_tenant_runtime,
-    is_public_request,
     is_super_admin_request,
     is_tenant_context_exempt_request,
     mark_tenant_exempt,

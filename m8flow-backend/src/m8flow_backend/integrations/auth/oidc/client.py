@@ -166,10 +166,6 @@ class GenericOidcClient(OidcClient):
 
     # --- client authentication ----------------------------------------------
 
-    def client_auth_method(self, realm: str) -> str:
-        config = self.config(realm)
-        return self._client_auth_method(config, self.discovery(config.key))
-
     @staticmethod
     def _client_auth_method(config: IssuerConfig, document: dict[str, Any]) -> str:
         if config.client_auth:
@@ -201,10 +197,6 @@ class GenericOidcClient(OidcClient):
             "client_assertion_type": _CLIENT_ASSERTION_TYPE,
             "client_assertion": self._client_assertion(config, audience=endpoint),
         }, {}
-
-    def client_auth_for(self, realm: str) -> tuple[dict[str, str], dict[str, str]]:
-        policy = self.policy(realm)
-        return policy.client_auth(policy.token_endpoint)
 
     @staticmethod
     def _client_assertion(config: IssuerConfig, *, audience: str) -> str:

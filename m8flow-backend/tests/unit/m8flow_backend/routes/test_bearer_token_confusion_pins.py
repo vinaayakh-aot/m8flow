@@ -24,7 +24,7 @@ from jwt.algorithms import RSAAlgorithm
 from m8flow_backend.auth import jwt_secret
 from m8flow_backend.auth.tenant_context import SELECTED_TENANT_COOKIE_NAME
 from m8flow_backend.identity import ensure_membership, ensure_tenant, ensure_user, sync_groups
-from m8flow_backend.integrations.auth.keycloak.jwks import reset_jwks_cache
+from m8flow_backend.integrations.auth.keycloak.oidc import oidc_client
 from m8flow_backend.integrations.auth.keycloak.settings import reset_keycloak_settings
 
 _INTERNAL = "http://keycloak.internal"
@@ -42,10 +42,10 @@ def _keycloak_env(monkeypatch):
     monkeypatch.delenv("M8FLOW_AUTH_STRICT_ISSUERS", raising=False)
     monkeypatch.delenv("M8FLOW_KEYCLOAK_TRUSTED_REALMS", raising=False)
     reset_keycloak_settings()
-    reset_jwks_cache()
+    oidc_client.reset_cache()
     yield
     reset_keycloak_settings()
-    reset_jwks_cache()
+    oidc_client.reset_cache()
 
 
 @pytest.fixture

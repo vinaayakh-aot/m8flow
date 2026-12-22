@@ -21,7 +21,6 @@ import pytest
 
 from m8flow_backend.integrations.auth.base.models import IssuerRef, VerifiedClaims
 from m8flow_backend.integrations.auth.keycloak.claims import verified_claims_from_payload
-from m8flow_backend.integrations.auth.keycloak.jwks import reset_jwks_cache
 from m8flow_backend.integrations.auth.keycloak.oidc import oidc_client
 from m8flow_backend.integrations.auth.keycloak.provider import KeycloakAuthProvider
 from m8flow_backend.integrations.auth.keycloak.settings import KeycloakSettings, reset_keycloak_settings
@@ -57,10 +56,10 @@ def _settings() -> KeycloakSettings:
 @pytest.fixture
 def provider():
     reset_keycloak_settings()
-    reset_jwks_cache()
+    oidc_client.reset_cache()
     yield KeycloakAuthProvider(_settings())
     reset_keycloak_settings()
-    reset_jwks_cache()
+    oidc_client.reset_cache()
 
 
 def _project(actual: object, expected: object) -> object:
@@ -132,7 +131,7 @@ def test_is_master_issuer_pins(provider, issuer, jwt_claims, expected):
 )
 def test_default_issuer_trust_pins(provider, issuer, expected):
     del provider  # configures the process-wide settings the client reads
-    assert oidc_client._issuer_and_realm_allowed(issuer) is expected
+    assert bool(oidc_client.issuer_key(issuer)) is expected
 
 
 @pytest.mark.parametrize(

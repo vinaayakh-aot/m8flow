@@ -20,7 +20,6 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable, TokenInvalid
-from m8flow_backend.integrations.auth.keycloak.jwks import reset_jwks_cache
 from m8flow_backend.integrations.auth.keycloak.oidc import oidc_client
 from m8flow_backend.integrations.auth.keycloak.settings import reset_keycloak_settings
 
@@ -37,10 +36,10 @@ def _keycloak_env(monkeypatch):
     monkeypatch.setenv("KEYCLOAK_HOSTNAME", _PUBLIC)
     monkeypatch.delenv("M8FLOW_AUTH_STRICT_ISSUERS", raising=False)
     monkeypatch.delenv("M8FLOW_KEYCLOAK_TRUSTED_REALMS", raising=False)
-    reset_jwks_cache()
+    oidc_client.reset_cache()
     reset_keycloak_settings()
     yield
-    reset_jwks_cache()
+    oidc_client.reset_cache()
     reset_keycloak_settings()
 
 

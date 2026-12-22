@@ -27,7 +27,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
 
-from m8flow_backend.integrations.auth.keycloak.jwks import reset_jwks_cache
+from m8flow_backend.integrations.auth.keycloak.oidc import oidc_client
 from m8flow_backend.integrations.auth.keycloak.settings import reset_keycloak_settings
 
 _INTERNAL = "http://keycloak.internal"
@@ -47,10 +47,10 @@ def _keycloak_env(monkeypatch):
     monkeypatch.delenv("M8FLOW_KEYCLOAK_ADDITIONAL_LOGOUT_REDIRECT_URIS", raising=False)
     monkeypatch.delenv("M8FLOW_AUTH_ADDITIONAL_LOGOUT_REDIRECT_URIS", raising=False)
     reset_keycloak_settings()
-    reset_jwks_cache()
+    oidc_client.reset_cache()
     yield
     reset_keycloak_settings()
-    reset_jwks_cache()
+    oidc_client.reset_cache()
 
 
 class _TokenEndpoint:

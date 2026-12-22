@@ -198,9 +198,6 @@ class OidcClient(ABC):
 
     # --- access tokens ----------------------------------------------------------
 
-    def _issuer_and_realm_allowed(self, issuer: str) -> bool:
-        return bool(self.issuer_key(issuer))
-
     def _verified_jwt(self, token: str, *, audience: str | None = None) -> tuple[dict[str, Any], IssuerPolicy]:
         """Signature, algorithm, expiry and issuer checks shared by access and
         ID tokens. ``audience`` is checked by ``jwt.decode`` when given."""

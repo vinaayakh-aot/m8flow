@@ -18,7 +18,6 @@ from m8flow_backend.integrations.auth.keycloak.client_auth import fetch_master_a
 from m8flow_backend.integrations.auth.keycloak.settings import keycloak_url, spoke_client_id, template_realm_name
 from m8flow_backend.integrations.auth.keycloak.realm_template import (
     GROUPS_CLAIM_NAME,
-    NORMALIZED_GROUP_MAPPER_PROVIDER_ID,
     ROLES_CLAIM_NAME,
     _fill_realm_template,
     _minimal_realm_creation_payload,
@@ -167,34 +166,6 @@ def _is_groups_claim_mapper(mapper: dict[str, Any]) -> bool:
     if mapper.get("name") == GROUPS_CLAIM_NAME:
         return True
     return isinstance(config, dict) and config.get("claim.name") == GROUPS_CLAIM_NAME
-
-
-def _is_normalized_groups_claim_mapper(mapper: dict[str, Any]) -> bool:
-    config = mapper.get("config") or {}
-    return (
-        mapper.get("name") == GROUPS_CLAIM_NAME
-        and mapper.get("protocolMapper") == NORMALIZED_GROUP_MAPPER_PROVIDER_ID
-        and isinstance(config, dict)
-        and config.get("claim.name") == GROUPS_CLAIM_NAME
-    )
-
-
-def _groups_claim_mapper_payload() -> dict[str, Any]:
-    return {
-        "name": GROUPS_CLAIM_NAME,
-        "protocol": "openid-connect",
-        "protocolMapper": NORMALIZED_GROUP_MAPPER_PROVIDER_ID,
-        "consentRequired": False,
-        "config": {
-            "introspection.token.claim": "true",
-            "multivalued": "true",
-            "userinfo.token.claim": "true",
-            "id.token.claim": "true",
-            "access.token.claim": "true",
-            "claim.name": GROUPS_CLAIM_NAME,
-            "jsonType.label": "String",
-        },
-    }
 
 
 def _reconcile_backend_client_claim_mappers(
@@ -627,26 +598,6 @@ def update_realm(realm_id: str, display_name: str, admin_token: str | None = Non
         context=f"update tenant realm {realm_id!r}",
     )
     logger.info("Updated Keycloak realm %s: displayName=%s", realm_id, display_name)
-
-
-def verify_admin_token(token: str) -> bool:
-    """
-    Verify that the provided token is a valid admin token.
-    We check this by calling the master realm info endpoint.
-    """
-    if not token:
-        return False
-    base_url = keycloak_url()
-    try:
-        r = requests.get(
-            f"{base_url}/admin/realms/master",
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=10,
-        )
-        return r.status_code == 200
-    except requests.RequestException:
-        return False
-
 
 
 class KeycloakProvisioning(SupportsProvisioning):

@@ -92,7 +92,8 @@ def test_auth_config_is_public_and_names_the_provider(client, idp):
 
     assert response.status_code == 200
     assert response.get_json() == {
-        "provider": "auth0", "platform_login": False, "platform_issuer": None, "switch_mode": "reauthorize",
+        "provider": "auth0", "platform_login": False, "platform_issuer": None,
+        "platform_login_on_idp_page": False, "switch_mode": "reauthorize",
     }
 
 
@@ -206,3 +207,115 @@ def test_a_stale_token_for_another_org_is_enriched_from_the_directory(client, db
     db_session.expire_all()
     user = db_session.scalars(select(UserModel).where(UserModel.username == "editor")).one()
     assert "org-b:reviewer" in {group.identifier for group in user.groups}
+
+
+# --- platform administrators through an organization of the same tenant ------
+
+_PLATFORM_ORG = "org_platform"
+
+
+@pytest.fixture
+def platform_idp(idp, monkeypatch):
+    monkeypatch.setenv("M8FLOW_AUTH0_PLATFORM_ORGANIZATION", _PLATFORM_ORG)
+    reset_auth_provider()
+    yield idp
+    reset_auth_provider()
+
+
+def _platform_token(idp, username: str, *, roles: list[str], org_id: str = _PLATFORM_ORG) -> str:
+    return idp.access_token(
+        username,
+        org_id=org_id,
+        permissions=[f"m8flow:{r}" for r in roles],
+        **{f"{_NS}/user": {"username": username, "email": f"{username}@example.test", "email_verified": True}},
+    )
+
+
+def test_auth_config_offers_the_platform_sign_in(client, platform_idp, monkeypatch):
+    body = client.get("/v1.0/m8flow/auth-config").get_json()
+    assert body["platform_login"] is True and body["platform_issuer"] == "master"
+    assert body["platform_login_on_idp_page"] is False
+
+    monkeypatch.setenv("M8FLOW_AUTH0_LOGIN_PAGE_PLATFORM_LINK", "true")
+    reset_auth_provider()
+    assert client.get("/v1.0/m8flow/auth-config").get_json()["platform_login_on_idp_page"] is True
+
+
+def test_platform_sign_in_goes_through_the_platform_organization(client, platform_idp):
+    response = client.get(
+        "/v1.0/login", query_string={"authentication_identifier": "master", "redirect_url": _REDIRECT}
+    )
+
+    assert response.status_code == 302, response.get_json()
+    location = urlparse(response.headers["Location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == platform_idp.url("authorize")
+    query = parse_qs(location.query)
+    assert query["organization"] == [_PLATFORM_ORG]
+    assert query["client_id"] == [platform_idp.client_id]
+
+
+def test_platform_sign_in_completes_into_a_super_admin_session(client, platform_idp):
+    start = client.get("/v1.0/login", query_string={"authentication_identifier": "master", "redirect_url": _REDIRECT})
+    state, code = platform_idp.authorize(start.headers["Location"], "super-admin")
+    platform_idp.extra_claims = {"org_id": _PLATFORM_ORG, "permissions": ["m8flow:super-admin"]}
+
+    done = client.get("/v1.0/login_return", query_string={"state": state, "code": code, "iss": _ISSUER})
+
+    assert done.status_code == 302, done.get_json()
+    cookies = "\n".join(done.headers.getlist("Set-Cookie"))
+    assert "authentication_identifier=master" in cookies
+    body = client.get("/v1.0/m8flow/session").get_json()
+    assert body["is_super_admin"] is True and body["is_platform_session"] is True
+    assert body["token_active_tenant"] is None
+
+
+@pytest.mark.parametrize(
+    ("org_id", "roles", "super_admin", "platform"),
+    [
+        (_PLATFORM_ORG, ["super-admin"], True, True),
+        (_PLATFORM_ORG, [], False, True),
+        ("org_tenant", ["super-admin"], False, False),
+        (None, ["super-admin"], False, False),
+    ],
+)
+def test_only_a_token_for_the_platform_organization_is_a_platform_session(
+    client, platform_idp, org_id, roles, super_admin, platform
+):
+    body = client.get(
+        "/v1.0/m8flow/session",
+        headers={"Authorization": f"Bearer {_platform_token(platform_idp, 'ops', roles=roles, org_id=org_id)}"},
+    ).get_json()
+
+    assert body["is_super_admin"] is super_admin
+    assert body["is_platform_session"] is platform
+
+
+def test_platform_and_tenant_sessions_of_one_auth0_user_are_separate_local_users(client, db_session, platform_idp):
+    from m8flow_core.models.user import UserModel
+
+    for token in (
+        _platform_token(platform_idp, "ops", roles=["super-admin"]),
+        _org_token(platform_idp, "ops", "t1", roles=["editor"], groups=["Designers"]),
+    ):
+        client.get("/v1.0/m8flow/session", headers={"Authorization": f"Bearer {token}"})
+
+    services = sorted(u.service for u in db_session.query(UserModel).filter(UserModel.service_id == "sub-ops"))
+    assert len(services) == 2 and _ISSUER in services
+
+
+def test_the_platform_organization_is_never_offered_as_a_tenant(client, db_session, platform_idp):
+    _seed_directory(platform_idp, "editor", {"t1": "editor"})
+    _provision(db_session, username="editor", tenants={"t1": "editor"})
+    mgmt = platform_idp.mgmt
+    user = next(u for u in mgmt.users.values() if u["username"] == "editor")
+    platform = mgmt.add_org("m8flow-platform")
+    mgmt.orgs[_PLATFORM_ORG] = {**platform, "id": _PLATFORM_ORG}
+    mgmt.members[_PLATFORM_ORG] = {user["user_id"]}
+    token = _org_token(platform_idp, "editor", "t1", roles=["editor"], groups=["Designers"])
+
+    client.set_cookie("access_token", token)
+    client.set_cookie("authentication_identifier", "default")
+    body = client.get("/v1.0/m8flow/organization-memberships").get_json()
+
+    assert "organizations" in body, body
+    assert [o["alias"] for o in body["organizations"]] == ["t1"]

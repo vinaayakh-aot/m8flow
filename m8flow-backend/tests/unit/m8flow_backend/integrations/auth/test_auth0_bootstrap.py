@@ -244,3 +244,123 @@ def test_the_application_signs_id_tokens_with_rs256():
     _run(api)
 
     assert api.clients[0]["jwt_configuration"] == {"alg": "RS256", "lifetime_in_seconds": 36000}
+
+
+# --- platform administrators through an organization of the same tenant ------
+
+
+class _OrgRecorder(_Recorder):
+    def __init__(self, *, template_status: int | None = None) -> None:
+        super().__init__()
+        self.orgs: list[dict] = []
+        self.org_connections: dict[str, list[dict]] = {}
+        self.org_members: dict[str, set[str]] = {}
+        self.org_member_roles: dict[tuple[str, str], list[str]] = {}
+        self.template: str | None = None
+        self.template_status = template_status
+
+    def get(self, path, params=None, allow_404=False):
+        if path.startswith("organizations/name/"):
+            return next((o for o in self.orgs if o["name"] == path.split("/")[-1]), None)
+        return super().get(path, params=params, allow_404=allow_404)
+
+    def post(self, path, json=None):
+        if path == "organizations":
+            self.calls.append(("POST", path))
+            self.orgs.append({"id": f"org_{len(self.orgs) + 1}", **json})
+            return self.orgs[-1]
+        parts = path.split("/")
+        if parts[0] == "organizations" and parts[2] == "enabled_connections":
+            from m8flow_backend.integrations.auth.auth0.management import ManagementApiError
+
+            enabled = self.org_connections.setdefault(parts[1], [])
+            if any(c["connection_id"] == json["connection_id"] for c in enabled):
+                raise ManagementApiError("conflict", status=409, detail="already enabled")
+            enabled.append(json)
+            return {}
+        if parts[0] == "organizations" and parts[2] == "members" and len(parts) == 3:
+            self.org_members.setdefault(parts[1], set()).update(json["members"])
+            return {}
+        if parts[0] == "organizations" and parts[2] == "members" and parts[-1] == "roles":
+            self.org_member_roles.setdefault((parts[1], parts[3]), []).extend(json["roles"])
+            return {}
+        return super().post(path, json)
+
+    def put(self, path, json):
+        from m8flow_backend.integrations.auth.auth0.management import ManagementApiError
+
+        assert path == "branding/templates/universal-login"
+        if self.template_status is not None:
+            raise ManagementApiError("refused", status=self.template_status, detail="custom domain required")
+        self.template = json["template"]
+
+
+def _run_platform_org(api, **kwargs):
+    from m8flow_backend.integrations.auth.auth0.bootstrap import bootstrap_platform_organization
+
+    api.connections.append({"id": "con1", "name": "Username-Password-Authentication"})
+    return bootstrap_platform_organization(
+        api, api_identifier="https://api.m8flow.local", connection="Username-Password-Authentication",
+        log=lambda _msg: None, **kwargs,
+    )
+
+
+def test_platform_organization_holds_the_super_admin_as_an_organization_role():
+    api = _OrgRecorder()
+
+    env = _run_platform_org(api, super_admin_username="super-admin", super_admin_email="ops@x.example",
+                            super_admin_password="s3cret")
+
+    [org] = api.orgs
+    assert env == {"M8FLOW_AUTH0_PLATFORM_ORGANIZATION": org["id"]}
+    assert "metadata" not in org  # never an m8flow tenant
+    assert api.org_connections[org["id"]] == [{"connection_id": "con1", "assign_membership_on_login": False}]
+    [user] = api.users
+    [role] = api.roles
+    assert api.org_members[org["id"]] == {user["user_id"]}
+    assert api.org_member_roles[(org["id"], user["user_id"])] == [role["id"]]
+    # Not a tenant-wide role: that would put m8flow:super-admin in tokens for every organization.
+    assert api.user_roles == {}
+
+
+def test_platform_organization_set_up_is_idempotent():
+    api = _OrgRecorder()
+    _run_platform_org(api)
+
+    env = _run_platform_org(api)
+
+    assert len(api.orgs) == 1 and len(api.org_connections[api.orgs[0]["id"]]) == 1
+    assert env["M8FLOW_AUTH0_PLATFORM_ORGANIZATION"] == api.orgs[0]["id"]
+
+
+def test_login_page_template_links_the_platform_sign_in():
+    api = _OrgRecorder()
+
+    env = _run_platform_org(api, login_page_link=True, backend_url="https://m8flow.example/api",
+                            designer_url="https://m8flow.example")
+
+    assert env["M8FLOW_AUTH0_LOGIN_PAGE_PLATFORM_LINK"] == "true"
+    org_id = api.orgs[0]["id"]
+    assert "{%- auth0:widget -%}" in api.template and "{%- auth0:head -%}" in api.template
+    assert ("https://m8flow.example/api/v1.0/login?authentication_identifier=master&amp;prompt=login"
+            "&amp;redirect_url=https://m8flow.example/") in api.template
+    # Hidden on the platform sign-in itself.
+    assert f'{{% unless organization.id == "{org_id}" %}}' in api.template
+
+
+def test_login_page_template_refused_without_a_custom_domain_is_skipped():
+    api = _OrgRecorder(template_status=403)
+
+    env = _run_platform_org(api, login_page_link=True)
+
+    assert "M8FLOW_AUTH0_LOGIN_PAGE_PLATFORM_LINK" not in env
+    assert env["M8FLOW_AUTH0_PLATFORM_ORGANIZATION"] == api.orgs[0]["id"]
+
+
+def test_cli_refuses_both_platform_modes(capsys):
+    from m8flow_backend.integrations.auth.auth0.bootstrap import main
+
+    with pytest.raises(SystemExit):
+        main(["--platform", "--platform-organization"])
+    with pytest.raises(SystemExit):
+        main(["--login-page-platform-link"])

@@ -7,10 +7,8 @@ from __future__ import annotations
 import logging
 import threading
 import time
-import uuid
 import warnings
 
-import jwt
 import requests
 
 from m8flow_backend.integrations.auth.base.errors import ProviderUnavailable
@@ -19,7 +17,6 @@ from m8flow_backend.integrations.auth.keycloak.settings import (
     keycloak_admin_password,
     keycloak_admin_user,
     keycloak_url,
-    spoke_client_id,
     spoke_keystore_p12_path,
     spoke_keystore_password,
 )
@@ -34,7 +31,7 @@ logger = logging.getLogger(__name__)
 # Caching it here gives every caller -- that manual threading, and any future
 # capability call that doesn't thread a token at all -- the same benefit
 # without any signature changes, the same idiom as keycloak/settings.py's
-# configure/current_settings and keycloak/jwks.py's JWKS cache.
+# configure/current_settings and keycloak/oidc.py's JWKS cache.
 _MASTER_ADMIN_TOKEN_SAFETY_MARGIN_SECONDS = 10
 _MASTER_ADMIN_TOKEN_DEFAULT_TTL_SECONDS = 55  # used when the response omits expires_in
 _master_admin_token_lock = threading.Lock()
@@ -44,7 +41,7 @@ _master_admin_token_cache: dict[str, tuple[str, float]] = {}
 
 def reset_master_admin_token_cache() -> None:
     """Drop the cached master admin token -- used by KeycloakAdminClient when
-    Keycloak rejects it, and by tests (mirroring reset_jwks_cache())."""
+    Keycloak rejects it, and by tests (mirroring oidc_client.reset_cache())."""
     with _master_admin_token_lock:
         _master_admin_token_cache.clear()
 
@@ -82,24 +79,6 @@ def spoke_certificate_pem() -> str:
     from cryptography.hazmat.primitives.serialization import Encoding
 
     return certificate.public_bytes(Encoding.PEM).decode("utf-8")
-
-
-def build_client_assertion_jwt(token_url: str, realm: str) -> str:
-    """RFC 7523 client_assertion JWT, signed with the spoke keystore private key."""
-    base_url = keycloak_url()
-    realm_issuer = f"{base_url}/realms/{realm}"
-    client_id = spoke_client_id()
-    now = int(time.time())
-    payload = {
-        "iss": client_id,
-        "sub": client_id,
-        "aud": realm_issuer,
-        "exp": now + 60,
-        "iat": now,
-        "jti": f"{uuid.uuid4().hex}-{now}-{uuid.uuid4().hex[:8]}",
-    }
-    private_key, _ = load_spoke_p12_private_key()
-    return jwt.encode(payload, private_key, algorithm="RS256")
 
 
 def fetch_master_admin_token() -> str:

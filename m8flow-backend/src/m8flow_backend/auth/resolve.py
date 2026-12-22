@@ -3,7 +3,7 @@ tenant, decide which membership is active, whether it needs directory
 enrichment, and which tenant-qualified group identifiers apply.
 
 No Flask, no live DB/HTTP -- ``directory`` and ``tenant_repo`` are injected
-per ``ports.py``, so this is the test surface for the multi-org RBAC rules
+per ``integrations.auth.core.membership``, so this is the test surface for the multi-org RBAC rules
 (AGENTS.md): thin-token enrichment, cookie/claim canonicalization, and group
 computation are all exercisable with in-memory fakes, no Keycloak/DB needed.
 
@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from m8flow_backend.integrations.auth.base.models import Membership
 from m8flow_backend.integrations.auth.base.roles import SUPER_ADMIN_ROLE, VALID_TENANT_ROLE_NAMES
 from m8flow_backend.auth.identity_helpers import qualify_group_identifier
-from m8flow_backend.auth.ports import Directory, TenantRepo
+from m8flow_backend.integrations.auth.core.membership import Directory, TenantRepo
 
 # The membership-authority rule (match / needs-enrichment / enrich) moved to
 # the auth seam (authProvider-analysis redesign); re-exported unchanged so

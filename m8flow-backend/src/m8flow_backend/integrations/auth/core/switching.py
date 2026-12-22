@@ -9,11 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# SwitchMode lives in base.models (a provider fact the base port declares);
-# re-exported here, its historical import path.
 from m8flow_backend.integrations.auth.base.models import SwitchMode, TenantRef, TokenSet
 
-__all__ = ["SwitchMode", "SwitchOutcome"]
+__all__ = ["SwitchOutcome"]
 
 
 @dataclass(frozen=True)
@@ -27,7 +25,3 @@ class SwitchOutcome:
     mode: SwitchMode
     tokens: TokenSet | None = None
     reauthorize_tenant: TenantRef | None = None
-
-    @property
-    def reminted(self) -> bool:
-        return self.tokens is not None

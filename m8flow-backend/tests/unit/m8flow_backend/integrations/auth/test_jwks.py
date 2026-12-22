@@ -18,7 +18,7 @@ from m8flow_backend.integrations.auth.keycloak.settings import (
     shared_realm_name,
     spoke_client_id,
 )
-from m8flow_backend.integrations.auth.keycloak.jwks import reset_jwks_cache, verify_access_token
+from m8flow_backend.integrations.auth.keycloak.oidc import oidc_client
 from m8flow_backend.integrations.auth.keycloak.provider import KeycloakAuthProvider
 
 
@@ -26,10 +26,10 @@ from m8flow_backend.integrations.auth.keycloak.provider import KeycloakAuthProvi
 def _jwks_env(monkeypatch):
     monkeypatch.setenv("KEYCLOAK_URL", "http://keycloak.internal")
     monkeypatch.setenv("KEYCLOAK_HOSTNAME", "http://keycloak.public")
-    reset_jwks_cache()
+    oidc_client.reset_cache()
     reset_keycloak_settings()
     yield
-    reset_jwks_cache()
+    oidc_client.reset_cache()
     reset_keycloak_settings()
 
 
@@ -83,7 +83,7 @@ def _patch_jwks(monkeypatch, jwk: dict[str, Any]) -> None:
         raise AssertionError(f"unexpected url {url}")
 
     monkeypatch.setattr(
-        "m8flow_backend.integrations.auth.keycloak.jwks.requests.get",
+        "m8flow_backend.integrations.auth.base.oidc.requests.get",
         _fake_get,
     )
 
@@ -93,7 +93,7 @@ def test_verify_token_accepts_valid_rs256_access_token(monkeypatch):
     _patch_jwks(monkeypatch, jwk)
     token = _issue(private_key=private_key)
 
-    payload = verify_access_token(token)
+    payload = oidc_client.verify_access_token(token)
     assert payload["sub"] == "user-1"
     claims = KeycloakAuthProvider().verify_token(token)
     assert claims.subject == "user-1"
@@ -107,7 +107,7 @@ def test_verify_token_rejects_bad_signature(monkeypatch):
     _patch_jwks(monkeypatch, jwk)
     token = _issue(private_key=other_key)
     with pytest.raises(TokenInvalid, match="signature"):
-        verify_access_token(token)
+        oidc_client.verify_access_token(token)
 
 
 def test_verify_token_rejects_wrong_issuer(monkeypatch):
@@ -115,7 +115,7 @@ def test_verify_token_rejects_wrong_issuer(monkeypatch):
     _patch_jwks(monkeypatch, jwk)
     token = _issue(private_key=private_key, iss="http://evil.example/realms/m8flow")
     with pytest.raises(TokenInvalid, match="issuer"):
-        verify_access_token(token)
+        oidc_client.verify_access_token(token)
 
 
 def test_verify_token_rejects_expired_token(monkeypatch):
@@ -123,7 +123,7 @@ def test_verify_token_rejects_expired_token(monkeypatch):
     _patch_jwks(monkeypatch, jwk)
     token = _issue(private_key=private_key, exp=int(time.time()) - 10, iat=int(time.time()) - 40)
     with pytest.raises(TokenInvalid, match="expired"):
-        verify_access_token(token)
+        oidc_client.verify_access_token(token)
 
 
 def test_provider_verify_token_rejects_bad_signature(monkeypatch):
@@ -183,4 +183,4 @@ def test_decode_auth_token_rejects_forged_unsigned_payload():
 )
 def test_malformed_tokens_are_rejected_before_any_jwks_lookup(token):
     with pytest.raises(TokenInvalid, match="malformed"):
-        verify_access_token(token)
+        oidc_client.verify_access_token(token)

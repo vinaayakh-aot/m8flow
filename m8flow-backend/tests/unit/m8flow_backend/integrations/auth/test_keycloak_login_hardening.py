@@ -15,7 +15,7 @@ import pytest
 
 from m8flow_backend.integrations.auth.base.models import IssuerRef
 from m8flow_backend.integrations.auth.core.login import LoginFlow, _decode_original_state
-from m8flow_backend.integrations.auth.keycloak.jwks import reset_jwks_cache
+from m8flow_backend.integrations.auth.keycloak.oidc import oidc_client
 from m8flow_backend.integrations.auth.keycloak.provider import KeycloakAuthProvider
 from m8flow_backend.integrations.auth.keycloak.settings import LOGIN_HARDENING_ENV, reset_keycloak_settings
 
@@ -25,10 +25,10 @@ from tests.unit.m8flow_backend.integrations.auth.test_keycloak_behavior_pins imp
 @pytest.fixture
 def provider():
     reset_keycloak_settings()
-    reset_jwks_cache()
+    oidc_client.reset_cache()
     yield KeycloakAuthProvider(_settings())
     reset_keycloak_settings()
-    reset_jwks_cache()
+    oidc_client.reset_cache()
 
 
 def test_hardening_is_off_by_default_and_the_original_transaction_is_unchanged(provider, monkeypatch):

@@ -1327,7 +1327,7 @@ def test_retry_is_scoped_to_the_selected_organization(client, db_session, monkey
     from cryptography.hazmat.primitives.asymmetric import rsa
 
     from m8flow_backend.integrations.auth.base.models import IssuerRef, TenantRef
-    from m8flow_backend.integrations.auth.core.switching import SwitchMode
+    from m8flow_backend.integrations.auth.base.models import SwitchMode
     from m8flow_backend.integrations.auth.keycloak.claims import verified_claims_from_payload
 
     editor, _ = _login_user(

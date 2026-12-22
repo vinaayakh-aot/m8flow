@@ -65,5 +65,7 @@ def get_auth_config() -> tuple[dict, int]:
         "provider": AuthSettings.from_env().provider,
         "platform_login": platform is not None,
         "platform_issuer": None if platform is None else platform.value,
+        "platform_login_on_idp_page": platform is not None
+        and getattr(provider, "platform_login_on_idp_page", False) is True,
         "switch_mode": AuthService(provider).switch_mode.value,
     }, 200

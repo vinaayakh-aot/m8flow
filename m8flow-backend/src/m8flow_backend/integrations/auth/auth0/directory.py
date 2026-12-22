@@ -137,7 +137,19 @@ class Auth0Directory(SupportsDirectoryAdmin):
 
     # --- organizations -----------------------------------------------------
 
+    def _is_platform_organization(self, org: dict[str, Any]) -> bool:
+        return bool(self._settings.platform_organization) and org.get("id") == self._settings.platform_organization
+
     def _organization(self, tenant_ref: TenantRef) -> dict[str, Any]:
+        """The organization of an m8flow tenant. Never the platform
+        organization: it is not a tenant, so no tenant operation (members,
+        groups, roles, rename, delete, switch) can reach it."""
+        org = self._find_organization(tenant_ref)
+        if self._is_platform_organization(org):
+            raise TenantNotFound("The platform organization is not an m8flow tenant")
+        return org
+
+    def _find_organization(self, tenant_ref: TenantRef) -> dict[str, Any]:
         seg = self._api.segment
         for value in (tenant_ref.id, tenant_ref.alias):
             if not value:
@@ -162,6 +174,8 @@ class Auth0Directory(SupportsDirectoryAdmin):
         raise TenantNotFound(f"No Auth0 organization for tenant {tenant_ref.id or tenant_ref.alias!r}")
 
     def _remember(self, org: dict[str, Any]) -> dict[str, Any]:
+        if self._is_platform_organization(org):
+            return org
         ref = tenant_ref_for_organization(org)
         with self._lock:
             for key in (ref.id, ref.alias, org.get("id")):
@@ -557,7 +571,11 @@ class Auth0Directory(SupportsDirectoryAdmin):
             user = self._user_by_username(username)
         except UserNotFound:
             return []
-        orgs = self._api.paginate(f"users/{self._api.segment(user['user_id'])}/organizations", key="organizations")
+        orgs = [
+            org
+            for org in self._api.paginate(f"users/{self._api.segment(user['user_id'])}/organizations", key="organizations")
+            if not self._is_platform_organization(org)
+        ]
         for org in orgs:
             self._remember(org)
 

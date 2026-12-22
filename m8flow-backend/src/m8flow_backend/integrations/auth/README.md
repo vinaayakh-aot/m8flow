@@ -18,8 +18,7 @@ integrations/auth/
 │   ├── errors.py        # neutral error hierarchy raised across the seam
 │   ├── trust.py         # host-owned trust policy (super-admin only from a PLATFORM issuer)
 │   └── oidc.py          # spec-defined OIDC engine (OidcClient/OidcAuthProvider) — subclass this for a new OIDC-compliant provider
-├── core/            # provider-agnostic flows (AuthService, membership cache, claim contract);
-│                    #   core/trust.py and core/switching.py re-export base/trust.py and base/models.SwitchMode
+├── core/            # provider-agnostic flows (AuthService, LoginFlow, membership, cache, claim contract)
 ├── settings.py      # AuthSettings envelope (provider selection + raw env snapshot)
 ├── factory.py       # registry: BUILTIN_PROVIDERS, m8flow.auth_providers entry points, get_auth_provider
 ├── testing/         # AuthProviderConformance suite, InMemoryAuthProvider fake, FakeOidcIssuer — see "Proving a new provider" below

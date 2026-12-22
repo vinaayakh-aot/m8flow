@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import datetime
 
-import jwt
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -128,25 +127,6 @@ def keystore(tmp_path, monkeypatch):
     monkeypatch.setenv("M8FLOW_KEYCLOAK_SPOKE_KEYSTORE_PASSWORD", "ks-pw")
     reset_keycloak_settings()
     return private_key
-
-
-def test_client_assertion_has_no_key_id_headers_and_targets_the_internal_realm_issuer(keystore):
-    assertion = client_auth.build_client_assertion_jwt("ignored-token-url", "spoke-1")
-
-    header = jwt.get_unverified_header(assertion)
-    assert header == {"alg": "RS256", "typ": "JWT"}
-    payload = jwt.decode(assertion, keystore.public_key(), algorithms=["RS256"], audience=f"{_INTERNAL}/realms/spoke-1")
-    assert payload["iss"] == payload["sub"] == "m8flow-backend"
-    assert payload["exp"] - payload["iat"] == 60
-    assert payload["jti"]
-
-
-def test_client_assertion_requires_a_keystore_password(keystore, monkeypatch):
-    monkeypatch.setenv("M8FLOW_KEYCLOAK_SPOKE_KEYSTORE_PASSWORD", "")
-    reset_keycloak_settings()
-
-    with pytest.raises(ValueError, match="KEYSTORE_PASSWORD"):
-        client_auth.build_client_assertion_jwt("u", "spoke-1")
 
 
 def test_spoke_certificate_pem_comes_from_the_keystore(keystore):

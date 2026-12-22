@@ -48,11 +48,6 @@ def _org_groups_segments(organization_id: str, *segments: str) -> tuple[str, ...
     return (shared_realm_name(), "organizations", organization_id, "groups", *segments)
 
 
-def _realm_group_segments(group_id: str, *segments: str) -> tuple[str, ...]:
-    """Segments for the realm-level ``.../groups/{id}[/...]`` node (non-organization)."""
-    return (shared_realm_name(), "groups", group_id, *segments)
-
-
 def default_group_identifiers() -> tuple[str, ...]:
     """Top-level organization group names seeded for a new tenant."""
     try:
@@ -402,106 +397,6 @@ def fetch_realm_role_representation(
         return None
     payload = response.json()
     return payload if isinstance(payload, dict) else None
-
-
-def _realm_role_mapping_segments(group_id: str, organization_id: str | None, *tail: str) -> tuple[str, ...]:
-    """Realm role-mapping segments for a group, organization-scoped when an org id is given."""
-    if organization_id and str(organization_id).strip():
-        return _org_groups_segments(str(organization_id).strip(), group_id, "role-mappings", "realm", *tail)
-    return _realm_group_segments(group_id, "role-mappings", "realm", *tail)
-
-
-def list_group_realm_role_mappings(
-    group_id: str,
-    *,
-    organization_id: str | None = None,
-    admin_token: str | None = None,
-) -> list[dict[str, Any]]:
-    if not group_id or not str(group_id).strip():
-        raise ValueError("group_id is required")
-    normalized_group_id = str(group_id).strip()
-    payload = KeycloakAdminClient(admin_token=admin_token).get(
-        *_realm_role_mapping_segments(normalized_group_id, organization_id, "composite"),
-        context=f"list realm-role mappings for group {normalized_group_id!r}",
-    ).json()
-    if not isinstance(payload, list):
-        return []
-    return [item for item in payload if isinstance(item, dict)]
-
-
-def add_group_realm_role_mapping(
-    group_id: str,
-    role_name: str,
-    *,
-    organization_id: str | None = None,
-    admin_token: str | None = None,
-) -> None:
-    if not group_id or not str(group_id).strip():
-        raise ValueError("group_id is required")
-    if not role_name or not str(role_name).strip():
-        raise ValueError("role_name is required")
-    normalized_group_id = str(group_id).strip()
-    normalized_role = str(role_name).strip()
-    client = KeycloakAdminClient(admin_token=admin_token)
-    token = client.token
-    existing = {
-        str(item.get("name")).strip()
-        for item in list_group_realm_role_mappings(
-            normalized_group_id,
-            organization_id=organization_id,
-            admin_token=token,
-        )
-        if isinstance(item.get("name"), str) and str(item.get("name")).strip()
-    }
-    if normalized_role in existing:
-        return
-    role = fetch_realm_role_representation(shared_realm_name(), normalized_role, admin_token=token)
-    if not isinstance(role, dict):
-        raise ValueError(f"Realm role '{normalized_role}' does not exist in shared realm '{shared_realm_name()}'.")
-    client.post(
-        *_realm_role_mapping_segments(normalized_group_id, organization_id),
-        json=[role],
-        context=f"grant realm role {normalized_role!r} to group {normalized_group_id!r}",
-    )
-
-
-def remove_group_realm_role_mapping(
-    group_id: str,
-    role_name: str,
-    *,
-    organization_id: str | None = None,
-    admin_token: str | None = None,
-) -> None:
-    if not group_id or not str(group_id).strip():
-        raise ValueError("group_id is required")
-    if not role_name or not str(role_name).strip():
-        raise ValueError("role_name is required")
-    normalized_group_id = str(group_id).strip()
-    normalized_role = str(role_name).strip()
-    client = KeycloakAdminClient(admin_token=admin_token)
-    token = client.token
-    existing_role = next(
-        (
-            item
-            for item in list_group_realm_role_mappings(
-                normalized_group_id,
-                organization_id=organization_id,
-                admin_token=token,
-            )
-            if isinstance(item, dict)
-            and isinstance(item.get("name"), str)
-            and str(item.get("name")).strip() == normalized_role
-        ),
-        None,
-    )
-    if not isinstance(existing_role, dict):
-        return
-    client.delete(
-        *_realm_role_mapping_segments(normalized_group_id, organization_id),
-        json=[existing_role],
-        tolerate=(404,),
-        context=f"remove realm role {normalized_role!r} from group {normalized_group_id!r}",
-    )
 
 
 def ensure_group_role_mappings(

@@ -143,6 +143,9 @@ class Auth0ManagementClient:
     def patch(self, path: str, json: Any) -> Any:
         return self.call("PATCH", path, json=json)
 
+    def put(self, path: str, json: Any) -> Any:
+        return self.call("PUT", path, json=json)
+
     def delete(self, path: str, json: Any = None, *, allow_404: bool = False) -> Any:
         return self.call("DELETE", path, json=json, allow_404=allow_404)
 

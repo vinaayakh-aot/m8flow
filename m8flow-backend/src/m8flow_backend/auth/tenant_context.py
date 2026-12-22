@@ -100,7 +100,6 @@ def clear_tenant_context() -> None:
     _CONTEXT_TENANT_ID.set(None)
     if has_request_context():
         for flag in (
-            "_m8flow_global_request",
             "_m8flow_public_request",
             "_m8flow_tenant_context_exempt_request",
         ):

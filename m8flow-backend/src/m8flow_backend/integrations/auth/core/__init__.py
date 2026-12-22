@@ -8,6 +8,7 @@
 - ``contract``: the versioned m8flow claim an IdP may emit at mint time.
 """
 from m8flow_backend.integrations.auth.core.service import CAPABILITY_NAMES, AuthService
-from m8flow_backend.integrations.auth.core.switching import SwitchMode, SwitchOutcome
+from m8flow_backend.integrations.auth.base.models import SwitchMode
+from m8flow_backend.integrations.auth.core.switching import SwitchOutcome
 
 __all__ = ["CAPABILITY_NAMES", "AuthService", "SwitchMode", "SwitchOutcome"]

@@ -17,7 +17,7 @@ provider calls ``configure()``; a second construction with *different*
 settings raises. Identical settings are allowed (tests often build
 ``KeycloakAuthProvider()`` repeatedly). Call ``reset_keycloak_settings()``
 before installing a new config in tests (same teardown pattern as
-``reset_jwks_cache()`` / ``reset_auth_provider()``).
+``oidc_client.reset_cache()`` / ``reset_auth_provider()``).
 
 ``KeycloakAuthProvider.__init__`` (or a test/conformance caller) resolves a
 ``KeycloakSettings`` and calls ``configure()`` with it. ``current_settings()``
@@ -233,7 +233,7 @@ def current_settings() -> KeycloakSettings:
 def reset_keycloak_settings() -> None:
     """Drop the cached settings so the next ``current_settings()`` /
     ``configure()`` can install a fresh config. Test-only, mirroring
-    ``reset_jwks_cache()`` / ``reset_auth_provider()``."""
+    ``oidc_client.reset_cache()`` / ``reset_auth_provider()``."""
     global _active
     with _lock:
         _active = None

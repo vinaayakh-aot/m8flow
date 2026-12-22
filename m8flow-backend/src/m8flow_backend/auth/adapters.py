@@ -1,4 +1,5 @@
-"""Concrete production adapter for the ``Directory`` port (ports.py). The
+"""Concrete production adapter for the ``Directory`` port
+(``integrations.auth.core.membership``). The
 ``TenantRepo`` production adapter is ``canonicalize.DbTenantRepo`` -- it
 stays there since it's a thin wrapper over that module's own query helper.
 """
@@ -28,6 +29,3 @@ class ProviderDirectory:
             username, issuer=self._issuer
         )
 
-
-#: Former, vendor-named alias kept for existing imports.
-KeycloakDirectory = ProviderDirectory

@@ -12,6 +12,13 @@ The sign-in side reuses every ``M8FLOW_OIDC_*`` variable of the generic
 - ``M8FLOW_AUTH0_CONNECTION``: the database connection users live in.
 - ``M8FLOW_AUTH0_API_IDENTIFIER``: the API whose ``m8flow:<role>``
   permissions carry m8flow roles (default: the first accepted audience).
+- ``M8FLOW_AUTH0_PLATFORM_ORGANIZATION``: the id (``org_…``) of the
+  organization platform administrators sign in through, in this same tenant.
+  It turns on platform sign-in without a second Auth0 tenant; it is never an
+  m8flow tenant. Use it or ``M8FLOW_OIDC_PLATFORM_ISSUER``, not both.
+- ``M8FLOW_AUTH0_LOGIN_PAGE_PLATFORM_LINK``: ``true`` when Auth0's login page
+  shows the platform-admin link (a page template set by the bootstrap script;
+  needs a custom domain), so the designer doesn't offer its own.
 
 Unless set, the sign-in requests ``offline_access`` (refresh tokens) and
 ``audience=<first M8FLOW_OIDC_AUDIENCES value>``, which makes Auth0 issue a
@@ -23,7 +30,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from urllib.parse import urlencode, urlparse
 
-from m8flow_backend.integrations.auth.oidc.settings import OidcConfigurationError, OidcSettings
+from m8flow_backend.integrations.auth.oidc.settings import (
+    DEFAULT_PLATFORM_ISSUER_KEY,
+    OidcConfigurationError,
+    OidcSettings,
+)
 
 DEFAULT_CONNECTION = "Username-Password-Authentication"
 #: Namespace of the claims the m8flow post-login Action adds.
@@ -45,6 +56,11 @@ class Auth0Settings:
     connection: str = DEFAULT_CONNECTION
     api_identifier: str = ""
     claim_namespace: str = DEFAULT_CLAIM_NAMESPACE
+    #: The organization platform administrators sign in through (``org_…``).
+    platform_organization: str = ""
+    #: The routing key of the platform sign-in (``authentication_identifier``).
+    platform_key: str = DEFAULT_PLATFORM_ISSUER_KEY
+    login_page_platform_link: bool = False
 
     @property
     def management_base_url(self) -> str:
@@ -96,6 +112,16 @@ class Auth0Settings:
         api_identifier = get("M8FLOW_AUTH0_API_IDENTIFIER") or next(
             iter(oidc.default_issuer.accepted_audiences), ""
         )
+        platform_organization = get("M8FLOW_AUTH0_PLATFORM_ORGANIZATION")
+        if platform_organization:
+            if not platform_organization.startswith("org_"):
+                raise OidcConfigurationError(
+                    "M8FLOW_AUTH0_PLATFORM_ORGANIZATION must be an Auth0 organization id (org_...)"
+                )
+            if get("M8FLOW_OIDC_PLATFORM_ISSUER"):
+                raise OidcConfigurationError(
+                    "Set M8FLOW_AUTH0_PLATFORM_ORGANIZATION or M8FLOW_OIDC_PLATFORM_ISSUER, not both"
+                )
         return cls(
             oidc=oidc,
             domain=domain,
@@ -104,6 +130,9 @@ class Auth0Settings:
             connection=get("M8FLOW_AUTH0_CONNECTION", DEFAULT_CONNECTION),
             api_identifier=api_identifier,
             claim_namespace=get("M8FLOW_AUTH0_CLAIM_NAMESPACE", DEFAULT_CLAIM_NAMESPACE).rstrip("/"),
+            platform_organization=platform_organization,
+            platform_key=get("M8FLOW_OIDC_PLATFORM_ISSUER_KEY", DEFAULT_PLATFORM_ISSUER_KEY),
+            login_page_platform_link=get("M8FLOW_AUTH0_LOGIN_PAGE_PLATFORM_LINK").lower() in {"1", "true", "yes"},
         )
 
 

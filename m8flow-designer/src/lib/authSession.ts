@@ -103,7 +103,11 @@ export async function fetchAuthConfig(): Promise<AuthConfig | null> {
     if (!provider) {
       return null;
     }
-    const config = { provider, platform_login: record.platform_login === true };
+    const config = {
+      provider,
+      platform_login: record.platform_login === true,
+      platform_login_on_idp_page: record.platform_login_on_idp_page === true,
+    };
     cacheAuthConfig(config);
     return config;
   } catch {

@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from m8flow_backend.integrations.auth.keycloak.jwks import reset_jwks_cache
+from m8flow_backend.integrations.auth.keycloak.oidc import oidc_client
 from m8flow_backend.integrations.auth.keycloak.provider import KeycloakAuthProvider
 from m8flow_backend.integrations.auth.keycloak.settings import KeycloakSettings, reset_keycloak_settings
 from m8flow_backend.integrations.auth.testing.conformance import OidcIssuerConformance
@@ -103,7 +103,7 @@ class TestKeycloakAuthProviderConformance(OidcIssuerConformance):
     @pytest.fixture(autouse=True)
     def _setup(self, monkeypatch):
         reset_keycloak_settings()
-        reset_jwks_cache()
+        oidc_client.reset_cache()
         self.admin = _FakeUserAdmin()
         self.fake = FakeOidcIssuer(
             f"{_PUBLIC_BASE}/realms/{_REALM}",
@@ -127,7 +127,7 @@ class TestKeycloakAuthProviderConformance(OidcIssuerConformance):
         self.provider = KeycloakAuthProvider(_settings())
         yield
         reset_keycloak_settings()
-        reset_jwks_cache()
+        oidc_client.reset_cache()
 
     def vendor_only_role_leaf(self) -> str | None:
         # The Keycloak organization group role_mapping.py translates to "tenant-admin".

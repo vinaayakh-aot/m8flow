@@ -312,3 +312,50 @@ def test_management_calls_share_one_pooled_session(fake, mgmt, monkeypatch):
 
     assert len(sessions) >= 4  # token, user search, organizations, roles per tenant
     assert len({id(s) for s in sessions}) == 1
+
+
+# --- platform organization in the same tenant --------------------------------
+
+
+def test_platform_organization_settings_are_validated(fake, mgmt):
+    from m8flow_backend.integrations.auth.oidc.settings import OidcConfigurationError
+
+    env = _env(fake, mgmt)
+    with pytest.raises(OidcConfigurationError, match="org_"):
+        Auth0Settings.from_env({**env, "M8FLOW_AUTH0_PLATFORM_ORGANIZATION": "m8flow-platform"})
+    with pytest.raises(OidcConfigurationError, match="not both"):
+        Auth0Settings.from_env({**env, "M8FLOW_AUTH0_PLATFORM_ORGANIZATION": "org_p",
+                                "M8FLOW_OIDC_PLATFORM_ISSUER": "https://ops.auth0.example/",
+                                "M8FLOW_OIDC_PLATFORM_CLIENT_ID": "x"})
+    settings = Auth0Settings.from_env({**env, "M8FLOW_AUTH0_PLATFORM_ORGANIZATION": "org_p"})
+    assert settings.platform_organization == "org_p" and settings.platform_key == "master"
+
+
+def test_no_tenant_operation_reaches_the_platform_organization(fake, mgmt):
+    from m8flow_backend.integrations.auth.base.errors import TenantNotFound
+
+    org = mgmt.add_org("m8flow-platform")
+    provider = Auth0Provider(Auth0Settings.from_env({**_env(fake, mgmt), "M8FLOW_AUTH0_PLATFORM_ORGANIZATION": org["id"]}))
+    ref = TenantRef(id=org["id"], alias="m8flow-platform")
+
+    for operation in (
+        lambda: provider.tenant_admin.get_tenant(ref),
+        lambda: provider.tenant_admin.get_tenant(TenantRef(alias="m8flow-platform")),
+        lambda: provider.tenant_authorize_params(ref),
+        lambda: provider.directory_admin.list_groups(ref),
+    ):
+        with pytest.raises(TenantNotFound):
+            operation()
+
+
+def test_platform_alias_routes_every_auth0_request_to_the_shared_tenant(fake, mgmt):
+    org = mgmt.add_org("m8flow-platform")
+    provider = Auth0Provider(Auth0Settings.from_env({**_env(fake, mgmt), "M8FLOW_AUTH0_PLATFORM_ORGANIZATION": org["id"]}))
+    master = IssuerRef(value="master")
+
+    assert provider.platform_issuer() == master and master in provider.known_issuers()
+    assert provider.authorization_endpoint_url(master) == provider.authorization_endpoint_url(provider.default_issuer())
+    url = provider.build_login_url(redirect_uri="http://b/cb", state="s", issuer=master, nonce="n", code_challenge="c")
+    assert parse_qs(urlparse(url).query)["organization"] == [org["id"]]
+    ordinary = provider.build_login_url(redirect_uri="http://b/cb", state="s", issuer=provider.default_issuer())
+    assert "organization" not in parse_qs(urlparse(ordinary).query)

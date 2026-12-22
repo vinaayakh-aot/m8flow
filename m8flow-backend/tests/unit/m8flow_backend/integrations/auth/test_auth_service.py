@@ -78,7 +78,7 @@ def test_switch_defaults_to_remint_for_legacy_providers():
         username="editor", tenant_id="t2", refresh_token="rt", issuer=IssuerRef(value="m8flow")
     )
     assert outcome.mode is SwitchMode.REMINT
-    assert outcome.tokens is tokens and outcome.reminted
+    assert outcome.tokens is tokens
     assert provider.calls == [("set_active_tenant", "editor", "t2"), ("refresh", "rt", "m8flow")]
 
 

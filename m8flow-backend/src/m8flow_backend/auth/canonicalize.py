@@ -71,7 +71,7 @@ def _canonical_tenant_id_from_identifiers(*identifiers: str | None) -> str | Non
 def current_tenant_id_or_none() -> str | None:
     """Return the active tenant id, or ``None`` when no tenant context is set."""
     if has_request_context():
-        if getattr(g, "_m8flow_global_request", False) or getattr(g, "_m8flow_public_request", False):
+        if getattr(g, "_m8flow_public_request", False):
             return None
 
         request_tenant = getattr(g, "m8flow_tenant_id", None)
@@ -130,7 +130,7 @@ def tenant_slug_for_identifier(tenant_identifier: str) -> str | None:
 
 
 class DbTenantRepo:
-    """Real ``TenantRepo`` adapter (see ``ports.py``) backed by ``g.db_session``."""
+    """Real ``TenantRepo`` adapter (see ``integrations.auth.core.membership``) backed by ``g.db_session``."""
 
     def canonical_tenant_id(self, *identifiers: str | None) -> str | None:
         return _canonical_tenant_id_from_identifiers(*identifiers)

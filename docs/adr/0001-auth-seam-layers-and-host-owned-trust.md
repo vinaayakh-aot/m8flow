@@ -53,8 +53,5 @@ Keycloak adapter.
   It can't quietly depend on Keycloak.
 - The trust rule lives in one place. Changing who counts as a platform
   administrator is a host change, not a change to every provider.
-- Modules that moved inward keep their old import paths as re-exports:
-  `core/trust.py` re-exports `base/trust.py`, and `core/switching.py`
-  re-exports `SwitchMode` from `base/models.py`.
 - A layering violation fails the unit test suite instead of being caught in
   review.

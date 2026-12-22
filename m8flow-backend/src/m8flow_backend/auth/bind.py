@@ -186,18 +186,9 @@ def is_tenant_context_exempt_request() -> bool:
         # path-exempt requests: tenant-scoped DB queries (e.g.
         # ReferenceCacheModel.basic_query) skip the tenant filter and
         # return the global view, instead of raising "missing tenant
-        # context" for users who legitimately have no tenant. That is now
-        # detected by _request_uses_master_realm_without_tenant_context();
-        # the ``g._m8flow_global_request`` flag below is a legacy no-op (the
-        # sync global tenant resolver that set it was retired) kept as a
-        # defensive hook -- see the platform-host-100 map follow-up.
-        or getattr(g, "_m8flow_global_request", False)
+        # context" for users who legitimately have no tenant.
         or _request_uses_master_realm_without_tenant_context()
     )
-
-
-def is_public_request() -> bool:
-    return is_tenant_context_exempt_request()
 
 
 def is_super_admin_request() -> bool:

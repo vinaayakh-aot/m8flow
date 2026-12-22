@@ -52,6 +52,11 @@ paths:
                     type: string
                     nullable: true
                     description: The authentication_identifier to send for a platform-admin sign-in.
+                  platform_login_on_idp_page:
+                    type: boolean
+                    description: >-
+                      True when the identity provider's own sign-in page links to the
+                      platform-admin sign-in, so the designer need not offer its own.
                   switch_mode:
                     type: string
 

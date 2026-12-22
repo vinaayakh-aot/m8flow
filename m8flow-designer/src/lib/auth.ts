@@ -76,6 +76,8 @@ export type SessionView = {
 export type AuthConfig = {
   provider: string;
   platform_login: boolean;
+  /** The IdP's own sign-in page links to the platform-admin sign-in. */
+  platform_login_on_idp_page?: boolean;
 };
 
 const SESSION_VIEW_STORAGE_KEY = 'm8flow_session_view';
@@ -142,7 +144,11 @@ export function getCachedAuthConfig(): AuthConfig | null {
     if (typeof parsed.provider !== 'string') {
       return null;
     }
-    return { provider: parsed.provider, platform_login: parsed.platform_login === true };
+    return {
+      provider: parsed.provider,
+      platform_login: parsed.platform_login === true,
+      platform_login_on_idp_page: parsed.platform_login_on_idp_page === true,
+    };
   } catch {
     return null;
   }
@@ -150,11 +156,15 @@ export function getCachedAuthConfig(): AuthConfig | null {
 
 /**
  * Whether the logged-out page should offer a designer-owned "Platform admin
- * sign in" entry. Keycloak's own login theme renders that link, so it is only
- * offered for other providers that report a platform issuer.
+ * sign in" entry. Keycloak's own login theme renders that link, and so does
+ * an IdP page the backend reports as linking to it (Auth0 with the bootstrap's
+ * page template), so it is only offered for other providers that report a
+ * platform issuer.
  */
 export function offersDesignerPlatformLogin(config: AuthConfig | null = getCachedAuthConfig()): boolean {
-  return Boolean(config && config.provider !== 'keycloak' && config.platform_login);
+  return Boolean(
+    config && config.provider !== 'keycloak' && config.platform_login && !config.platform_login_on_idp_page,
+  );
 }
 
 export function getCurrentUser(): { username: string | null; email: string | null } | null {
